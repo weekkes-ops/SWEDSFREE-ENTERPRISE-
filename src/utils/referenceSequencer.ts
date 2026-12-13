@@ -5,6 +5,7 @@
  * in strict ascending order (e.g. INV-2026-0001, PRO-2026-0001, REC-2026-0001)
  * to avoid double entry and maintain consistency.
  */
+import { safeLocalStorageSet } from '../lib/localCacheDb';
 
 export function getNextAscendingReference(prefix: 'INV' | 'PRO' | 'REC' | 'FUEL' | 'TOOL', year?: number): string {
   const targetYear = year || new Date().getFullYear();
@@ -124,9 +125,13 @@ export function commitAscendingReference(prefix: 'INV' | 'PRO' | 'REC' | 'FUEL' 
     const yearStr = match[1];
     const seq = parseInt(match[2], 10);
     const storageCounterKey = `swedsfree_seq_${prefix}_${yearStr}`;
-    const curr = parseInt(localStorage.getItem(storageCounterKey) || '0', 10);
-    if (isNaN(curr) || seq > curr) {
-      localStorage.setItem(storageCounterKey, String(seq));
+    try {
+      const curr = parseInt(localStorage.getItem(storageCounterKey) || '0', 10);
+      if (isNaN(curr) || seq > curr) {
+        safeLocalStorageSet(storageCounterKey, String(seq));
+      }
+    } catch {
+      safeLocalStorageSet(storageCounterKey, String(seq));
     }
   }
 }

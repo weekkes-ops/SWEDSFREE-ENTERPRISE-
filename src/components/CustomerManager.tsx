@@ -1,6 +1,7 @@
 import { useState, useEffect, FormEvent } from 'react';
 import { Customer, Job, Employee, JobPayment, formatCurrency } from '../types';
 import { printDocument } from '../utils/printHelper';
+import { requestAppConfirm, showAppNotice } from '../utils/appDialog';
 import { 
   Plus, 
   Search, 
@@ -214,7 +215,7 @@ export default function CustomerManager({
     // If user is creating a quick commission deposit
     if (createQuickJob || !targetJobId) {
       if (!quickJobTitle.trim() || !quickJobQuote || Number(quickJobQuote) <= 0) {
-        alert('Please specify the commission title and total quote amount.');
+        showAppNotice('Please specify the commission title and total quote amount.', 'warning', 'Commission Required');
         return;
       }
       
@@ -758,16 +759,23 @@ export default function CustomerManager({
                     </div>
                     {!isAuditor && onDeleteCustomer && (
                       <button
-                        onClick={(e) => {
+                        type="button"
+                        onClick={async (e) => {
                           e.stopPropagation();
-                          if (window.confirm(`Are you sure you want to delete client "${c.name}"?`)) {
+                          const confirmed = await requestAppConfirm({
+                            title: 'Delete Client Record',
+                            message: `Are you sure you want to delete client "${c.name}"?`,
+                            confirmLabel: 'Delete Client',
+                            destructive: true,
+                          });
+                          if (confirmed) {
                             onDeleteCustomer(c.id);
                             if (selectedCustomer?.id === c.id) {
                               setSelectedCustomer(customers.find(item => item.id !== c.id) || null);
                             }
                           }
                         }}
-                        className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition shrink-0"
+                        className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition shrink-0 cursor-pointer"
                         title="Delete Client"
                       >
                         <Trash2 className="w-3.5 h-3.5" />

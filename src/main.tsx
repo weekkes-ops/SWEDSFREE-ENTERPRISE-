@@ -1,6 +1,8 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
+import AppDialogHost from './components/AppDialogHost.tsx';
+import ErrorBoundary from './components/ErrorBoundary.tsx';
 import './index.css';
 
 // Unregister service workers during development to prevent iframe caching and blank screen issues
@@ -22,7 +24,10 @@ if ('serviceWorker' in navigator) {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <ErrorBoundary>
+      <App />
+      <AppDialogHost />
+    </ErrorBoundary>
   </StrictMode>,
 );
 

@@ -1,12 +1,17 @@
 import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
-import { getFirestore, Firestore } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  Firestore,
+  FirestoreSettings,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-export const FIREBASE_API_KEY = 
-  ((import.meta as any).env?.VITE_FIREBASE_API_KEY as string) || 
-  (typeof process !== 'undefined' && process.env?.FIREBASE_API_KEY) || 
-  firebaseConfig.apiKey || 
-  "";
+const rawEnvKey =
+  ((import.meta as any).env?.VITE_FIREBASE_API_KEY as string | undefined)?.trim() || '';
+
+export const FIREBASE_API_KEY =
+  rawEnvKey && !rawEnvKey.startsWith('YOUR_') ? rawEnvKey : firebaseConfig.apiKey || '';
 
 const config = {
   ...firebaseConfig,
@@ -22,17 +27,22 @@ try {
 }
 
 let dbInstance: Firestore;
+const dbId = (config as any).firestoreDatabaseId;
+const targetDbId = dbId && dbId !== '(default)' ? dbId : undefined;
+const isBrowser = typeof window !== 'undefined';
+
+const firestoreSettings: FirestoreSettings = {
+  ignoreUndefinedProperties: true,
+  ...(isBrowser ? { experimentalForceLongPolling: true } : {}),
+};
+
 try {
-  const dbId = (config as any).firestoreDatabaseId;
-  if (dbId && dbId !== '(default)') {
-    dbInstance = getFirestore(app, dbId);
-  } else {
-    dbInstance = getFirestore(app);
-  }
-} catch (err) {
-  console.warn('Custom Firestore databaseId initialization failed, attempting default database:', err);
+  dbInstance = targetDbId
+    ? initializeFirestore(app, firestoreSettings, targetDbId)
+    : initializeFirestore(app, firestoreSettings);
+} catch {
   try {
-    dbInstance = getFirestore(app);
+    dbInstance = targetDbId ? getFirestore(app, targetDbId) : getFirestore(app);
   } catch (err2) {
     console.error('Firestore service unavailable, enabling offline mode:', err2);
     // Provide safe object proxy to prevent uncaught top-level module crash

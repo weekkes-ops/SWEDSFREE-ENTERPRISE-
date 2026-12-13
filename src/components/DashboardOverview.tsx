@@ -163,11 +163,11 @@ export default function DashboardOverview({
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-white p-6 rounded-2xl border border-wood-100 shadow-xs">
         <div>
           <h1 className="text-2xl md:text-3xl font-display font-bold text-wood-900 tracking-tight">
-            {isManager ? 'SWED Woodwork Workshop Hub' : `SWED Hub: Welcome, ${currentUser?.name}!`}
+            {isManager ? 'SWEDS WOOD ENTERPRISE Hub' : `SWEDS WOOD Hub: Welcome, ${currentUser?.name}!`}
           </h1>
           <p className="text-sm text-gray-500 mt-1">
             {isManager 
-              ? 'Real-time operations, inventory reserves, and financial metrics for SWED WOOD WORK MANAGEMENT SYSTEM.'
+              ? 'Real-time operations, inventory reserves, and financial metrics for SWEDS WOOD ENTERPRISE.'
               : `You are signed in as ${currentUser?.role}. Upload your daily work logs, voice reports, and manage your account password.`
             }
           </p>

@@ -25,6 +25,7 @@ import {
 import { motion } from 'motion/react';
 import { downloadUserManualPdf } from '../utils/userManualPdf';
 import { printDocument } from '../utils/printHelper';
+import { showAppNotice } from '../utils/appDialog';
 
 interface UserManualModalProps {
   isOpen: boolean;
@@ -366,7 +367,8 @@ export default function UserManualModal({ isOpen, onClose }: UserManualModalProp
       a.click();
       document.body.removeChild(a);
     } catch {
-      window.open('/Swedswood_Woodwork_System_User_Manual.pdf', '_blank');
+      downloadUserManualPdf();
+      showAppNotice('Opening a new tab was blocked; downloading the PDF manual instead.', 'info', 'Manual Download Started');
     }
   };
 

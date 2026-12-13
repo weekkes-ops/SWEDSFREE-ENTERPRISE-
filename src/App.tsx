@@ -30,7 +30,10 @@ import {
   UploadCloud,
   Printer,
   Fuel,
-  KeyRound
+  KeyRound,
+  AlertTriangle,
+  ExternalLink,
+  RefreshCw
 } from 'lucide-react';
 
 import { motion, AnimatePresence } from 'motion/react';
@@ -55,19 +58,35 @@ import UserManualModal, { CHAPTERS as MANUAL_CHAPTERS } from './components/UserM
 import LoginScreen from './components/LoginScreen';
 import { LogOut } from 'lucide-react';
 import { downloadUserManualPdf } from './utils/userManualPdf';
+import { requestAppConfirm, showAppNotice } from './utils/appDialog';
 import { printDocument } from './utils/printHelper';
 
 // Seed data & types
 import { INITIAL_OFFICIAL_DOCUMENTS } from './initialDocuments';
 import { 
   subscribeToCollection, 
-  saveDocument, 
+  saveDocument,
+  patchDocument,
   deleteDocument, 
   saveBatchDocuments, 
   deleteBatchDocuments, 
   clearEntireCollection,
-  fetchCollectionFromFirestore 
+  fetchCollectionFromFirestore,
+  subscribeToFirestoreStatus,
+  flushPendingCloudOps,
+  testConnection,
+  applyPendingOpsToCollection,
+  pendingOpsReady,
+  FIRESTORE_QUOTA_UPGRADE_URL,
+  FirestoreSyncErrorState,
+  getFirestoreSyncStatus
 } from './lib/firestoreService';
+import {
+  idbGet,
+  saveLocalCollection,
+  safeLocalStorageSet,
+  safeLocalStorageRemove
+} from './lib/localCacheDb';
 
 const LIVE_ADMIN_EMPLOYEE: Employee = {
   id: 'emp-01',
@@ -115,6 +134,11 @@ export default function App() {
   const [proformaCustomerId, setProformaCustomerId] = useState<string | null>(null);
   const [proformaJobId, setProformaJobId] = useState<string | null>(null);
   const [isManualModalOpen, setIsManualModalOpen] = useState<boolean>(false);
+
+  // Enforce clean application title
+  useEffect(() => {
+    document.title = 'SWED WOOD WORK MANAGEMENT SYSTEM';
+  }, []);
 
   // Track tab history for universal Go Back navigation across all users
   useEffect(() => {
@@ -214,51 +238,106 @@ export default function App() {
     setActiveTab('invoices');
   };
 
-  // Offline network  for production infastrature status & file backup ref
+  // Offline network & Cloud Firestore sync status
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
-  const [syncStatus, setSyncStatus] = useState<'idle' | 'synced' | 'syncing' | 'offline' | 'error'>(navigator.onLine ? 'synced' : 'offline');
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'synced' | 'syncing' | 'offline' | 'error'>(() => {
+    const initial = getFirestoreSyncStatus();
+    if (initial.hasError || initial.pendingCount > 0) return 'error';
+    return navigator.onLine ? 'synced' : 'offline';
+  });
+  const [cloudSyncInfo, setCloudSyncInfo] = useState<FirestoreSyncErrorState>(() => getFirestoreSyncStatus());
   const [syncBannerMessage, setSyncBannerMessage] = useState<string | null>(null);
   const [lastSyncTime, setLastSyncTime] = useState<string>(() => {
     return localStorage.getItem('swedsfree_last_online_sync') || new Date().toLocaleTimeString();
   });
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  const performAutoOnlineSync = async () => {
-    setSyncStatus('syncing');
-    setSyncBannerMessage('Internet connection active! Synchronizing all local records with online Firestore database...');
-    
+  const [savedInvoicesCount, setSavedInvoicesCount] = useState<number>(() => {
     try {
-      if (inventory.length > 0) await saveBatchDocuments('inventory', inventory);
-      if (customers.length > 0) await saveBatchDocuments('customers', customers);
-      if (employees.length > 0) await saveBatchDocuments('employees', employees);
-      if (jobs.length > 0) await saveBatchDocuments('jobs', jobs);
-      if (inventoryTransactions.length > 0) await saveBatchDocuments('inventoryTransactions', inventoryTransactions);
-      if (financialTransactions.length > 0) await saveBatchDocuments('financialTransactions', financialTransactions);
-      if (dailyWorkLogs.length > 0) await saveBatchDocuments('dailyWorkLogs', dailyWorkLogs);
-      if (registrationRequests.length > 0) await saveBatchDocuments('registrationRequests', registrationRequests);
-      if (warningLetters.length > 0) await saveBatchDocuments('warningLetters', warningLetters);
-      if (paymentAuditLogs.length > 0) await saveBatchDocuments('paymentAuditLogs', paymentAuditLogs);
-      if (officialDocuments.length > 0) await saveBatchDocuments('officialDocuments', officialDocuments);
-      if (fuelRequests.length > 0) await saveBatchDocuments('fuelRequests', fuelRequests);
-      if (workshopTools.length > 0) await saveBatchDocuments('workshopTools', workshopTools);
-      if (toolLogs.length > 0) await saveBatchDocuments('toolLogs', toolLogs);
+      const raw = localStorage.getItem('swedswood_saved_invoices');
+      return raw ? JSON.parse(raw).length : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const hydratedIdbKeysRef = useRef<Set<string>>(new Set());
+  const lastAutoFlushAtRef = useRef<number>(0);
 
-      const rawInvs = localStorage.getItem('swedswood_saved_invoices');
-      if (rawInvs) {
-        try {
-          const invs = JSON.parse(rawInvs);
-          if (Array.isArray(invs) && invs.length > 0) {
-            await saveBatchDocuments('savedInvoices', invs);
+  useEffect(() => {
+    if (activeTab === 'settings') {
+      void idbGet<SavedInvoice[]>('swedswood_saved_invoices').then((items) => {
+        if (Array.isArray(items)) {
+          setSavedInvoicesCount(items.length);
+        }
+      });
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    const unsub = subscribeToFirestoreStatus((status) => {
+      setCloudSyncInfo(status);
+      if (status.hasError || status.pendingCount > 0) {
+        setSyncStatus('error');
+      } else if (!navigator.onLine) {
+        setSyncStatus('offline');
+      } else {
+        setSyncStatus('synced');
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  const performAutoOnlineSync = async (isBackgroundAuto: boolean = false) => {
+    if (!navigator.onLine) {
+      setSyncStatus('offline');
+      return;
+    }
+    setSyncStatus('syncing');
+    if (!isBackgroundAuto) {
+      setSyncBannerMessage('Checking Cloud Firestore connection and uploading any pending local changes...');
+    }
+
+    try {
+      const result = await flushPendingCloudOps();
+      if (result.quotaExceeded) {
+        setSyncStatus('error');
+        setSyncBannerMessage(
+          `Cloud Save Blocked: Firestore daily write quota is still exceeded (${result.failed} pending record(s) saved safely on this computer). Quota resets at midnight Pacific Time, or upgrade the database in Firebase Console.`
+        );
+        return;
+      }
+
+      if (result.failed > 0) {
+        setSyncStatus('error');
+        setSyncBannerMessage(
+          `Cloud Sync incomplete: ${result.flushed} uploaded, ${result.failed} still queued locally (${result.lastError || 'Check connection'}).`
+        );
+        return;
+      }
+
+      if (!isBackgroundAuto) {
+        const connected = await testConnection();
+        if (!connected && navigator.onLine) {
+          const latestStatus = getFirestoreSyncStatus();
+          if (latestStatus.hasError) {
+            setSyncStatus('error');
+            setSyncBannerMessage(latestStatus.message);
+            return;
           }
-        } catch {}
+        }
       }
 
       const nowStr = new Date().toLocaleTimeString();
       setSyncStatus('synced');
       setLastSyncTime(nowStr);
-      localStorage.setItem('swedsfree_last_online_sync', nowStr);
-      setSyncBannerMessage('✓ Online database automatically updated and synchronized with all local offline records!');
-      setTimeout(() => setSyncBannerMessage(null), 6000);
+      safeLocalStorageSet('swedsfree_last_online_sync', nowStr);
+      if (!isBackgroundAuto || result.flushed > 0) {
+        setSyncBannerMessage(
+          result.flushed > 0
+            ? `✓ Uploaded ${result.flushed} pending record(s) to Cloud Firestore successfully!`
+            : '✓ Cloud Firestore connected and all local changes are already synced!'
+        );
+        setTimeout(() => setSyncBannerMessage(null), 6000);
+      }
     } catch (err) {
       console.error('Error auto syncing with online database:', err);
       setSyncStatus('error');
@@ -266,39 +345,71 @@ export default function App() {
   };
 
   useEffect(() => {
+    const maybeAutoFlush = () => {
+      if (!navigator.onLine) return;
+      const status = getFirestoreSyncStatus();
+      if (status.pendingCount === 0) return;
+      const now = Date.now();
+      if (now - lastAutoFlushAtRef.current < 60000) return;
+      lastAutoFlushAtRef.current = now;
+      void performAutoOnlineSync(true);
+    };
+
     const handleOnline = () => {
       setIsOnline(true);
-      performAutoOnlineSync();
+      lastAutoFlushAtRef.current = Date.now();
+      void performAutoOnlineSync(false);
     };
     const handleOffline = () => {
       setIsOnline(false);
       setSyncStatus('offline');
       setSyncBannerMessage('Working Offline: System is saving all data locally. Online database will update automatically when internet reconnects.');
     };
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        maybeAutoFlush();
+      }
+    };
 
+    const retryInterval = setInterval(maybeAutoFlush, 120000);
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener('focus', maybeAutoFlush);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
 
     return () => {
+      clearInterval(retryInterval);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('focus', maybeAutoFlush);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
   }, []);
 
   // Offline Data Export (JSON)
-  const handleExportBackup = () => {
+  const handleExportBackup = async () => {
     if (!currentUser) {
-      alert("Active Account Required: You must be logged in with an active user account to backup system data.");
+      setSyncBannerMessage("Active Account Required: You must be logged in with an active user account to backup system data.");
       return;
     }
 
     if (currentUser.status !== 'Active') {
-      alert(`Active Account Required: Your account status is currently '${currentUser.status}'. Only active account holders can perform data backups.`);
+      setSyncBannerMessage(`Active Account Required: Your account status is currently '${currentUser.status}'. Only active account holders can perform data backups.`);
       return;
     }
 
-    const localSavedInvoices = localStorage.getItem('swedswood_saved_invoices');
-    const savedInvoices = localSavedInvoices ? JSON.parse(localSavedInvoices) : [];
+    let savedInvoices: SavedInvoice[] = [];
+    try {
+      const idbSaved = await idbGet<SavedInvoice[]>('swedswood_saved_invoices');
+      if (Array.isArray(idbSaved) && idbSaved.length > 0) {
+        savedInvoices = idbSaved;
+      } else {
+        const localSavedInvoices = localStorage.getItem('swedswood_saved_invoices');
+        savedInvoices = localSavedInvoices ? JSON.parse(localSavedInvoices) : [];
+      }
+    } catch {
+      savedInvoices = [];
+    }
 
     const backupData = {
       appName: 'Sweds Wood Enterprise',
@@ -341,13 +452,13 @@ export default function App() {
   // Offline Data Import (JSON) -> Saves directly to Firestore Online Database
   const handleImportBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!currentUser) {
-      alert("Active Account Required: You must be logged in with an active user account to restore system data.");
+      setSyncBannerMessage("Active Account Required: You must be logged in with an active user account to restore system data.");
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
 
     if (currentUser.status !== 'Active') {
-      alert(`Active Account Required: Your account status is currently '${currentUser.status}'. Only active account holders can restore system backups.`);
+      setSyncBannerMessage(`Active Account Required: Your account status is currently '${currentUser.status}'. Only active account holders can restore system backups.`);
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
@@ -363,7 +474,7 @@ export default function App() {
         const data = JSON.parse(event.target?.result as string);
 
         // Disable automatic demo re-seeding so backup file is treated as ground truth
-        localStorage.setItem('swedsfree_seed_disabled', 'true');
+        safeLocalStorageSet('swedsfree_seed_disabled', 'true');
 
         const collectionsToProcess = [
           { key: 'inventory', localKey: 'swedsfree_inventory', data: data.inventory, setter: setInventory },
@@ -386,7 +497,8 @@ export default function App() {
         for (const col of collectionsToProcess) {
           if (Array.isArray(col.data)) {
             if (col.setter) col.setter(col.data);
-            localStorage.setItem(col.localKey, JSON.stringify(col.data));
+            if (col.key === 'savedInvoices') setSavedInvoicesCount(col.data.length);
+            saveLocalCollection(col.localKey, col.data);
             await clearEntireCollection(col.key);
             if (col.data.length > 0) {
               await saveBatchDocuments(col.key, col.data);
@@ -395,16 +507,23 @@ export default function App() {
         }
 
         const nowStr = new Date().toLocaleTimeString();
-        setSyncStatus('synced');
-        setLastSyncTime(nowStr);
-        localStorage.setItem('swedsfree_last_online_sync', nowStr);
-        setSyncBannerMessage('✓ Backup imported and saved to online Firestore database successfully!');
-        alert('Data backup imported successfully! All records saved to online Firestore database.');
-        setTimeout(() => setSyncBannerMessage(null), 6000);
+        const postImportStatus = getFirestoreSyncStatus();
+        if (postImportStatus.hasError || postImportStatus.pendingCount > 0) {
+          setSyncStatus('error');
+          setSyncBannerMessage(
+            `Backup imported to local storage (${postImportStatus.pendingCount} item(s) still queued for Cloud Firestore upload).`
+          );
+        } else {
+          setSyncStatus('synced');
+          setLastSyncTime(nowStr);
+          safeLocalStorageSet('swedsfree_last_online_sync', nowStr);
+          setSyncBannerMessage('✓ Backup imported and saved to online Firestore database successfully!');
+          setTimeout(() => setSyncBannerMessage(null), 6000);
+        }
       } catch (err) {
         console.error('Failed to parse or save backup file to online database:', err);
         setSyncStatus('error');
-        alert('Failed to parse or save backup file to online database. Please verify the JSON file.');
+        setSyncBannerMessage('Failed to parse or save backup file to online database. Please verify the JSON file.');
       }
       if (fileInputRef.current) fileInputRef.current.value = '';
     };
@@ -489,7 +608,7 @@ export default function App() {
   // Function to end current session cleanly and start a brand new session
   const handleStartNewSession = (noticeMessage?: string) => {
     setCurrentUser(null);
-    localStorage.removeItem('swedsfree_current_user');
+    safeLocalStorageRemove('swedsfree_current_user');
 
     try {
       sessionStorage.clear();
@@ -516,11 +635,17 @@ export default function App() {
 
   // Clear all data function for live production
   const handleClearAllSystemDataForGoLive = async (silent: boolean = false) => {
-    if (!silent && !window.confirm('CRITICAL GO-LIVE ACTION: Are you sure you want to clear ALL system data (inventory, customers, jobs, financial ledger, transactions, invoices, and daily logs) to start completely fresh for live production? This action cannot be undone.')) {
-      return;
+    if (!silent) {
+      const confirmed = await requestAppConfirm({
+        title: 'Clear All System Data',
+        message: 'CRITICAL GO-LIVE ACTION: Are you sure you want to clear ALL system data (inventory, customers, jobs, financial ledger, transactions, invoices, and daily logs) to start completely fresh for live production? This action cannot be undone.',
+        confirmLabel: 'Clear All Data',
+        destructive: true,
+      });
+      if (!confirmed) return;
     }
 
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
 
     try {
       await clearEntireCollection('inventory');
@@ -558,27 +683,32 @@ export default function App() {
     setFuelRequests([]);
     setWorkshopTools([]);
     setToolLogs([]);
+    setSavedInvoicesCount(0);
+    if (!silent) {
+      showAppNotice('All system records were cleared for a fresh start.', 'success', 'System Reset Complete');
+    }
 
-    localStorage.setItem('swedsfree_inventory', JSON.stringify([]));
-    localStorage.setItem('swedsfree_customers', JSON.stringify([]));
-    localStorage.setItem('swedsfree_employees', JSON.stringify([LIVE_ADMIN_EMPLOYEE]));
-    localStorage.setItem('swedsfree_jobs', JSON.stringify([]));
-    localStorage.setItem('swedsfree_inv_transactions', JSON.stringify([]));
-    localStorage.setItem('swedsfree_fin_transactions', JSON.stringify([]));
-    localStorage.setItem('swedsfree_daily_work_logs', JSON.stringify([]));
-    localStorage.setItem('swedsfree_registration_requests', JSON.stringify([]));
-    localStorage.setItem('swedsfree_warning_letters', JSON.stringify([]));
-    localStorage.setItem('swedsfree_payment_audit_logs', JSON.stringify([]));
-    localStorage.setItem('swedsfree_official_documents', JSON.stringify([]));
-    localStorage.setItem('swedsfree_fuel_requests', JSON.stringify([]));
-    localStorage.setItem('swedsfree_workshop_tools', JSON.stringify([]));
-    localStorage.setItem('swedsfree_tool_logs', JSON.stringify([]));
-    localStorage.setItem('swedswood_saved_invoices', JSON.stringify([]));
+    saveLocalCollection('swedsfree_inventory', []);
+    saveLocalCollection('swedsfree_customers', []);
+    saveLocalCollection('swedsfree_employees', [LIVE_ADMIN_EMPLOYEE]);
+    saveLocalCollection('swedsfree_jobs', []);
+    saveLocalCollection('swedsfree_inv_transactions', []);
+    saveLocalCollection('swedsfree_fin_transactions', []);
+    saveLocalCollection('swedsfree_daily_work_logs', []);
+    saveLocalCollection('swedsfree_registration_requests', []);
+    saveLocalCollection('swedsfree_warning_letters', []);
+    saveLocalCollection('swedsfree_payment_audit_logs', []);
+    saveLocalCollection('swedsfree_official_documents', []);
+    saveLocalCollection('swedsfree_fuel_requests', []);
+    saveLocalCollection('swedsfree_workshop_tools', []);
+    saveLocalCollection('swedsfree_tool_logs', []);
+    saveLocalCollection('swedswood_saved_invoices', []);
 
     setActiveTab('dashboard');
 
     if (!silent) {
-      alert('SUCCESS: All system data has been completely cleared from Firestore database and local storage. The system is now 100% clean and ready for live production use!');
+      setSyncBannerMessage('✓ All system data has been cleared from Cloud Firestore and local storage. Ready for live use.');
+      setTimeout(() => setSyncBannerMessage(null), 6000);
     }
   };
 
@@ -631,76 +761,134 @@ export default function App() {
       setFuelRequests(fuels);
       setWorkshopTools(tools);
       setToolLogs(tLogs);
+      setSavedInvoicesCount(finalInvs.length);
 
-      localStorage.setItem('swedsfree_inventory', JSON.stringify(finalInv));
-      localStorage.setItem('swedsfree_customers', JSON.stringify(finalCust));
-      localStorage.setItem('swedsfree_employees', JSON.stringify(finalEmp));
-      localStorage.setItem('swedsfree_jobs', JSON.stringify(finalJobs));
-      localStorage.setItem('swedsfree_inv_transactions', JSON.stringify(finalInvTx));
-      localStorage.setItem('swedsfree_fin_transactions', JSON.stringify(finalFinTx));
-      localStorage.setItem('swedsfree_daily_work_logs', JSON.stringify(finalWLogs));
-      localStorage.setItem('swedsfree_registration_requests', JSON.stringify(finalReqs));
-      localStorage.setItem('swedsfree_warning_letters', JSON.stringify(finalWarns));
-      localStorage.setItem('swedsfree_payment_audit_logs', JSON.stringify(finalAuditPays));
-      localStorage.setItem('swedsfree_official_documents', JSON.stringify(finalDocs));
-      localStorage.setItem('swedsfree_fuel_requests', JSON.stringify(fuels));
-      localStorage.setItem('swedsfree_workshop_tools', JSON.stringify(tools));
-      localStorage.setItem('swedsfree_tool_logs', JSON.stringify(tLogs));
-      localStorage.setItem('swedswood_saved_invoices', JSON.stringify(finalInvs));
+      saveLocalCollection('swedsfree_inventory', finalInv);
+      saveLocalCollection('swedsfree_customers', finalCust);
+      saveLocalCollection('swedsfree_employees', finalEmp);
+      saveLocalCollection('swedsfree_jobs', finalJobs);
+      saveLocalCollection('swedsfree_inv_transactions', finalInvTx);
+      saveLocalCollection('swedsfree_fin_transactions', finalFinTx);
+      saveLocalCollection('swedsfree_daily_work_logs', finalWLogs);
+      saveLocalCollection('swedsfree_registration_requests', finalReqs);
+      saveLocalCollection('swedsfree_warning_letters', finalWarns);
+      saveLocalCollection('swedsfree_payment_audit_logs', finalAuditPays);
+      saveLocalCollection('swedsfree_official_documents', finalDocs);
+      saveLocalCollection('swedsfree_fuel_requests', fuels);
+      saveLocalCollection('swedsfree_workshop_tools', tools);
+      saveLocalCollection('swedsfree_tool_logs', tLogs);
+      saveLocalCollection('swedswood_saved_invoices', finalInvs);
 
       setLastSyncTime(new Date().toLocaleTimeString());
       setSyncStatus('synced');
 
-      alert(`SUCCESS: All system data up to today's date (${new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}) has been completely restored from Cloud Firestore!`);
+      setSyncBannerMessage(`✓ All system data up to today (${new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}) restored from Cloud Firestore!`);
+      setTimeout(() => setSyncBannerMessage(null), 6000);
     } catch (err) {
       console.error('Error bringing data back from Firestore:', err);
       setSyncStatus('error');
-      alert('Could not sync with Firestore database. Please verify internet connectivity.');
+      setSyncBannerMessage('Could not sync with Firestore database. Please verify internet connectivity.');
     }
   };
 
-  // 1. Initial Load & Real-Time Sync from Firestore Database
+  // 1. Initial Load: Hydrate IndexedDB + pending outbox FIRST, then attach Firestore real-time sync
   useEffect(() => {
     const unsubs: (() => void)[] = [];
+    let isMounted = true;
 
-    // Generic helper to subscribe to a collection
+    const collectionBindings: {
+      collectionName: string;
+      setter: React.Dispatch<React.SetStateAction<any[]>>;
+      localKey: string;
+    }[] = [
+      { collectionName: 'inventory', setter: setInventory, localKey: 'swedsfree_inventory' },
+      { collectionName: 'customers', setter: setCustomers, localKey: 'swedsfree_customers' },
+      { collectionName: 'employees', setter: setEmployees, localKey: 'swedsfree_employees' },
+      { collectionName: 'jobs', setter: setJobs, localKey: 'swedsfree_jobs' },
+      { collectionName: 'inventoryTransactions', setter: setInventoryTransactions, localKey: 'swedsfree_inv_transactions' },
+      { collectionName: 'financialTransactions', setter: setFinancialTransactions, localKey: 'swedsfree_fin_transactions' },
+      { collectionName: 'dailyWorkLogs', setter: setDailyWorkLogs, localKey: 'swedsfree_daily_work_logs' },
+      { collectionName: 'registrationRequests', setter: setRegistrationRequests, localKey: 'swedsfree_registration_requests' },
+      { collectionName: 'warningLetters', setter: setWarningLetters, localKey: 'swedsfree_warning_letters' },
+      { collectionName: 'paymentAuditLogs', setter: setPaymentAuditLogs, localKey: 'swedsfree_payment_audit_logs' },
+      { collectionName: 'officialDocuments', setter: setOfficialDocuments, localKey: 'swedsfree_official_documents' },
+      { collectionName: 'fuelRequests', setter: setFuelRequests, localKey: 'swedsfree_fuel_requests' },
+      { collectionName: 'workshopTools', setter: setWorkshopTools, localKey: 'swedsfree_workshop_tools' },
+      { collectionName: 'toolLogs', setter: setToolLogs, localKey: 'swedsfree_tool_logs' },
+    ];
+
+    // Generic helper to subscribe to a collection (pendingOpsReady is already awaited inside)
     const syncCollection = <T extends { id: string }>(
       collectionName: string,
       setter: React.Dispatch<React.SetStateAction<T[]>>,
       localKey: string
     ) => {
-      const unsub = subscribeToCollection<T>(collectionName, (items) => {
-        let finalItems = (items || []).filter(item => !item || !item.id || !isDemoId(item.id, collectionName));
-        if (collectionName === 'employees') {
-          if (!finalItems.some(e => (e as any).id === 'emp-01')) {
-            finalItems = [LIVE_ADMIN_EMPLOYEE as unknown as T, ...finalItems];
+      const unsub = subscribeToCollection<T>(
+        collectionName,
+        (items) => {
+          const rawItems = items || [];
+          const demoDocs = rawItems.filter(item => item && item.id && isDemoId(item.id, collectionName));
+          if (demoDocs.length > 0) {
+            demoDocs.forEach(d => {
+              deleteDocument(collectionName, d.id).catch(() => {});
+            });
           }
-        }
 
-        setter(finalItems);
-        localStorage.setItem(localKey, JSON.stringify(finalItems));
-      });
+          let finalItems = rawItems.filter(item => !item || !item.id || !isDemoId(item.id, collectionName));
+          if (collectionName === 'employees') {
+            if (!finalItems.some(e => (e as any).id === 'emp-01')) {
+              finalItems = [LIVE_ADMIN_EMPLOYEE as unknown as T, ...finalItems];
+            }
+          }
+
+          setter(finalItems);
+          saveLocalCollection(localKey, finalItems);
+          setLastSyncTime(new Date().toLocaleTimeString());
+        },
+        (err) => {
+          console.error(`Firestore subscription error on ${collectionName}:`, err);
+          setSyncStatus('error');
+        }
+      );
       unsubs.push(unsub);
     };
 
-    syncCollection('inventory', setInventory, 'swedsfree_inventory');
-    syncCollection('customers', setCustomers, 'swedsfree_customers');
-    syncCollection('employees', setEmployees, 'swedsfree_employees');
-    syncCollection('jobs', setJobs, 'swedsfree_jobs');
-    syncCollection('inventoryTransactions', setInventoryTransactions, 'swedsfree_inv_transactions');
-    syncCollection('financialTransactions', setFinancialTransactions, 'swedsfree_fin_transactions');
-    syncCollection('dailyWorkLogs', setDailyWorkLogs, 'swedsfree_daily_work_logs');
-    syncCollection('registrationRequests', setRegistrationRequests, 'swedsfree_registration_requests');
-    syncCollection('warningLetters', setWarningLetters, 'swedsfree_warning_letters');
-    syncCollection('paymentAuditLogs', setPaymentAuditLogs, 'swedsfree_payment_audit_logs');
-    syncCollection('officialDocuments', setOfficialDocuments, 'swedsfree_official_documents');
-    syncCollection('fuelRequests', setFuelRequests, 'swedsfree_fuel_requests');
-    syncCollection('workshopTools', setWorkshopTools, 'swedsfree_workshop_tools');
-    syncCollection('toolLogs', setToolLogs, 'swedsfree_tool_logs');
+    // Hydrate from IndexedDB & pending outbox BEFORE attaching onSnapshot or enabling saveLocalCollection
+    (async () => {
+      await pendingOpsReady;
+      if (!isMounted) return;
+
+      for (const b of collectionBindings) {
+        const idbItems = await idbGet<any[]>(b.localKey);
+        if (!isMounted) return;
+        hydratedIdbKeysRef.current.add(b.localKey);
+
+        if (Array.isArray(idbItems) && idbItems.length > 0) {
+          const cleaned = idbItems.filter((item) => item && item.id && !isDemoId(item.id, b.collectionName));
+          b.setter((prev) => {
+            const byId = new Map<string, any>();
+            cleaned.forEach((it) => { if (it?.id) byId.set(String(it.id), it); });
+            prev.forEach((it) => { if (it?.id) byId.set(String(it.id), it); });
+            return applyPendingOpsToCollection<any>(b.collectionName, Array.from(byId.values()));
+          });
+        } else {
+          b.setter((prev) => applyPendingOpsToCollection<any>(b.collectionName, prev));
+        }
+      }
+
+      if (!isMounted) return;
+      collectionBindings.forEach((b) => syncCollection(b.collectionName, b.setter, b.localKey));
+
+      // Automatically attempt to upload any queued local changes on startup
+      if (navigator.onLine && getFirestoreSyncStatus().pendingCount > 0) {
+        lastAutoFlushAtRef.current = Date.now();
+        void performAutoOnlineSync(true);
+      }
+    })();
 
     // Mark initialization complete without clearing data automatically
     if (localStorage.getItem('swedsfree_initial_purge_done') !== 'true') {
-      localStorage.setItem('swedsfree_initial_purge_done', 'true');
+      safeLocalStorageSet('swedsfree_initial_purge_done', 'true');
     }
 
     // Purge legacy demo records from local cache to ensure strictly authentic user records exist
@@ -715,7 +903,7 @@ export default function App() {
               cleaned = [LIVE_ADMIN_EMPLOYEE, ...cleaned];
             }
             if (cleaned.length !== parsed.length) {
-              localStorage.setItem(key, JSON.stringify(cleaned));
+              saveLocalCollection(key, cleaned);
               setter(cleaned);
             }
           }
@@ -737,22 +925,6 @@ export default function App() {
       console.error('Error purging demo records from local cache:', e);
     }
 
-    // Clean any legacy demo records from Firestore database collections in background
-    const collectionsToClean = [
-      'inventory', 'customers', 'employees', 'jobs', 
-      'inventoryTransactions', 'financialTransactions', 
-      'dailyWorkLogs', 'registrationRequests', 'warningLetters', 
-      'paymentAuditLogs', 'officialDocuments'
-    ];
-    collectionsToClean.forEach(col => {
-      fetchCollectionFromFirestore<{ id: string }>(col).then(items => {
-        const demoDocs = (items || []).filter(item => isDemoId(item.id, col));
-        demoDocs.forEach(d => {
-          deleteDocument(col, d.id).catch(() => {});
-        });
-      }).catch(() => {});
-    });
-
     // Completely remove any residual salary or overtime rates from cached employees and current user
     try {
       const rawEmps = localStorage.getItem('swedsfree_employees');
@@ -770,7 +942,7 @@ export default function App() {
             return emp;
           });
           if (empModified) {
-            localStorage.setItem('swedsfree_employees', JSON.stringify(sanitizedEmps));
+            saveLocalCollection('swedsfree_employees', sanitizedEmps);
             setEmployees(sanitizedEmps);
           }
         }
@@ -782,7 +954,7 @@ export default function App() {
         const parsedUser: any = JSON.parse(rawUser);
         if (parsedUser && ('baseSalary' in parsedUser || 'dailyRate' in parsedUser)) {
           const { baseSalary, dailyRate, ...rest } = parsedUser;
-          localStorage.setItem('swedsfree_current_user', JSON.stringify(rest));
+          safeLocalStorageSet('swedsfree_current_user', JSON.stringify(rest));
           setCurrentUser(rest as Employee);
         }
       }
@@ -802,7 +974,7 @@ export default function App() {
             return tx;
           });
           if (finModified) {
-            localStorage.setItem('swedsfree_fin_transactions', JSON.stringify(sanitizedFin));
+            saveLocalCollection('swedsfree_fin_transactions', sanitizedFin);
             setFinancialTransactions(sanitizedFin);
           }
         }
@@ -812,6 +984,7 @@ export default function App() {
     }
 
     return () => {
+      isMounted = false;
       unsubs.forEach(unsub => unsub());
     };
   }, []);
@@ -819,9 +992,9 @@ export default function App() {
   // Sync current user to localStorage
   useEffect(() => {
     if (currentUser) {
-      localStorage.setItem('swedsfree_current_user', JSON.stringify(currentUser));
+      safeLocalStorageSet('swedsfree_current_user', JSON.stringify(currentUser));
     } else {
-      localStorage.removeItem('swedsfree_current_user');
+      safeLocalStorageRemove('swedsfree_current_user');
     }
   }, [currentUser]);
 
@@ -881,53 +1054,89 @@ export default function App() {
     };
   }, [currentUser]);
 
-  // 2. Sync to localStorage
+  // 2. Sync to IndexedDB + safe localStorage (only after initial IndexedDB hydration completes)
   useEffect(() => {
-    localStorage.setItem('swedsfree_inventory', JSON.stringify(inventory));
+    if (hydratedIdbKeysRef.current.has('swedsfree_inventory')) {
+      saveLocalCollection('swedsfree_inventory', inventory);
+    }
   }, [inventory]);
 
   useEffect(() => {
-    localStorage.setItem('swedsfree_customers', JSON.stringify(customers));
+    if (hydratedIdbKeysRef.current.has('swedsfree_customers')) {
+      saveLocalCollection('swedsfree_customers', customers);
+    }
   }, [customers]);
 
   useEffect(() => {
-    localStorage.setItem('swedsfree_employees', JSON.stringify(employees));
+    if (hydratedIdbKeysRef.current.has('swedsfree_employees')) {
+      saveLocalCollection('swedsfree_employees', employees);
+    }
   }, [employees]);
 
   useEffect(() => {
-    localStorage.setItem('swedsfree_jobs', JSON.stringify(jobs));
+    if (hydratedIdbKeysRef.current.has('swedsfree_jobs')) {
+      saveLocalCollection('swedsfree_jobs', jobs);
+    }
   }, [jobs]);
 
   useEffect(() => {
-    localStorage.setItem('swedsfree_inv_transactions', JSON.stringify(inventoryTransactions));
+    if (hydratedIdbKeysRef.current.has('swedsfree_inv_transactions')) {
+      saveLocalCollection('swedsfree_inv_transactions', inventoryTransactions);
+    }
   }, [inventoryTransactions]);
 
   useEffect(() => {
-    localStorage.setItem('swedsfree_fin_transactions', JSON.stringify(financialTransactions));
+    if (hydratedIdbKeysRef.current.has('swedsfree_fin_transactions')) {
+      saveLocalCollection('swedsfree_fin_transactions', financialTransactions);
+    }
   }, [financialTransactions]);
 
   useEffect(() => {
-    localStorage.setItem('swedsfree_daily_work_logs', JSON.stringify(dailyWorkLogs));
+    if (hydratedIdbKeysRef.current.has('swedsfree_daily_work_logs')) {
+      saveLocalCollection('swedsfree_daily_work_logs', dailyWorkLogs);
+    }
   }, [dailyWorkLogs]);
 
   useEffect(() => {
-    localStorage.setItem('swedsfree_registration_requests', JSON.stringify(registrationRequests));
+    if (hydratedIdbKeysRef.current.has('swedsfree_registration_requests')) {
+      saveLocalCollection('swedsfree_registration_requests', registrationRequests);
+    }
   }, [registrationRequests]);
 
   useEffect(() => {
-    localStorage.setItem('swedsfree_warning_letters', JSON.stringify(warningLetters));
+    if (hydratedIdbKeysRef.current.has('swedsfree_warning_letters')) {
+      saveLocalCollection('swedsfree_warning_letters', warningLetters);
+    }
   }, [warningLetters]);
 
   useEffect(() => {
-    localStorage.setItem('swedsfree_fuel_requests', JSON.stringify(fuelRequests));
+    if (hydratedIdbKeysRef.current.has('swedsfree_payment_audit_logs')) {
+      saveLocalCollection('swedsfree_payment_audit_logs', paymentAuditLogs);
+    }
+  }, [paymentAuditLogs]);
+
+  useEffect(() => {
+    if (hydratedIdbKeysRef.current.has('swedsfree_official_documents')) {
+      saveLocalCollection('swedsfree_official_documents', officialDocuments);
+    }
+  }, [officialDocuments]);
+
+  useEffect(() => {
+    if (hydratedIdbKeysRef.current.has('swedsfree_fuel_requests')) {
+      saveLocalCollection('swedsfree_fuel_requests', fuelRequests);
+    }
   }, [fuelRequests]);
 
   useEffect(() => {
-    localStorage.setItem('swedsfree_workshop_tools', JSON.stringify(workshopTools));
+    if (hydratedIdbKeysRef.current.has('swedsfree_workshop_tools')) {
+      saveLocalCollection('swedsfree_workshop_tools', workshopTools);
+    }
   }, [workshopTools]);
 
   useEffect(() => {
-    localStorage.setItem('swedsfree_tool_logs', JSON.stringify(toolLogs));
+    if (hydratedIdbKeysRef.current.has('swedsfree_tool_logs')) {
+      saveLocalCollection('swedsfree_tool_logs', toolLogs);
+    }
   }, [toolLogs]);
 
   // PURGE SAMPLE GENERATED DATA ACTION
@@ -1098,23 +1307,19 @@ export default function App() {
       recordedBy: operator
     };
 
-    // 1. Update stock reserves with real-time metadata
-    setInventory(prev => prev.map(item => {
-      if (item.id === tx.itemId) {
-        const updatedItem: InventoryItem = {
-          ...item,
-          currentStock: computedNewBal,
-          lastUpdated: dateStr,
-          lastUpdatedTime: timeStr,
-          lastUpdatedTimestamp: isoStr,
-          lastMovementPurpose: purposeStr,
-          lastModifiedBy: operator
-        };
-        saveDocument('inventory', updatedItem);
-        return updatedItem;
-      }
-      return item;
-    }));
+    // 1. Update stock reserves with real-time metadata (patch only changed fields outside state updater)
+    const invPatch = {
+      currentStock: computedNewBal,
+      lastUpdated: dateStr,
+      lastUpdatedTime: timeStr,
+      lastUpdatedTimestamp: isoStr,
+      lastMovementPurpose: purposeStr,
+      lastModifiedBy: operator
+    };
+    setInventory(prev => prev.map(item => (item.id === tx.itemId ? { ...item, ...invPatch } : item)));
+    if (targetItem) {
+      patchDocument('inventory', targetItem.id, invPatch, { ...targetItem, ...invPatch });
+    }
 
     // 2. Append transaction log (newest first for real-time audit trail visibility)
     setInventoryTransactions(prev => [newTx, ...prev]);
@@ -1123,17 +1328,13 @@ export default function App() {
 
   // B. Customer mutators
   const handleAddCustomer = (customer: Omit<Customer, 'id' | 'registrationDate'>) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
     const newCustomer: Customer = {
       ...customer,
       id: `cust-${Date.now()}`,
       registrationDate: new Date().toISOString().split('T')[0]
     };
-    setCustomers(prev => {
-      const updated = [...prev, newCustomer];
-      localStorage.setItem('swedsfree_customers', JSON.stringify(updated));
-      return updated;
-    });
+    setCustomers(prev => [...prev, newCustomer]);
     saveDocument('customers', newCustomer);
   };
 
@@ -1149,53 +1350,39 @@ export default function App() {
   };
 
   const handleUpdateEmployeeStatus = (id: string, status: EmployeeStatus) => {
-    setEmployees(prev => prev.map(emp => {
-      if (emp.id === id) {
-        const updated = { ...emp, status };
-        saveDocument('employees', updated);
-        return updated;
-      }
-      return emp;
-    }));
+    const targetEmp = employees.find(emp => emp.id === id);
+    setEmployees(prev => prev.map(emp => (emp.id === id ? { ...emp, status } : emp)));
+    if (targetEmp) {
+      saveDocument('employees', { ...targetEmp, status });
+    }
   };
 
   // D. Job mutators
   const handleCreateJob = (job: Omit<Job, 'id' | 'materialsUsed' | 'payments'> & { id?: string; materialsUsed?: JobMaterial[]; payments?: JobPayment[] }): string => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
     const newJob: Job = {
       ...job,
       id: job.id || `job-${Date.now()}`,
       materialsUsed: job.materialsUsed || [],
       payments: job.payments || []
     };
-    setJobs(prev => {
-      const updated = [...prev, newJob];
-      localStorage.setItem('swedsfree_jobs', JSON.stringify(updated));
-      return updated;
-    });
+    setJobs(prev => [...prev, newJob]);
     saveDocument('jobs', newJob);
     return newJob.id;
   };
 
   const handleDeleteJob = (jobId: string) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
-    setJobs(prev => {
-      const filtered = prev.filter(job => job.id !== jobId);
-      localStorage.setItem('swedsfree_jobs', JSON.stringify(filtered));
-      return filtered;
-    });
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
+    setJobs(prev => prev.filter(job => job.id !== jobId));
     deleteDocument('jobs', jobId);
   };
 
   const handleUpdateJobStatus = (id: string, status: JobStatus) => {
-    setJobs(prev => prev.map(job => {
-      if (job.id === id) {
-        const updated = { ...job, status };
-        saveDocument('jobs', updated);
-        return updated;
-      }
-      return job;
-    }));
+    const targetJob = jobs.find(job => job.id === id);
+    setJobs(prev => prev.map(job => (job.id === id ? { ...job, status } : job)));
+    if (targetJob) {
+      saveDocument('jobs', { ...targetJob, status });
+    }
   };
 
   // Log Material usage specifically for a woodwork commission
@@ -1213,22 +1400,18 @@ export default function App() {
     const txId = `tx-inv-job-${Date.now()}`;
 
     // 1. Subtract from core inventory reserves & stamp real-time audit fields
-    setInventory(prev => prev.map(item => {
-      if (item.id === jobMaterial.itemId) {
-        const updatedItem: InventoryItem = {
-          ...item,
-          currentStock: nextBal,
-          lastUpdated: dateStr,
-          lastUpdatedTime: timeStr,
-          lastUpdatedTimestamp: isoStr,
-          lastMovementPurpose: purposeStr,
-          lastModifiedBy: operator
-        };
-        saveDocument('inventory', updatedItem);
-        return updatedItem;
-      }
-      return item;
-    }));
+    const invPatch = {
+      currentStock: nextBal,
+      lastUpdated: dateStr,
+      lastUpdatedTime: timeStr,
+      lastUpdatedTimestamp: isoStr,
+      lastMovementPurpose: purposeStr,
+      lastModifiedBy: operator
+    };
+    setInventory(prev => prev.map(item => (item.id === jobMaterial.itemId ? { ...item, ...invPatch } : item)));
+    if (targetItem) {
+      patchDocument('inventory', targetItem.id, invPatch, { ...targetItem, ...invPatch });
+    }
 
     // 2. Append a Stock-Out inventory transaction log with full real-time audit trail
     const invTx: InventoryTransaction = {
@@ -1262,22 +1445,17 @@ export default function App() {
       purpose: purposeStr,
       recordedBy: operator
     };
-    setJobs(prev => prev.map(job => {
-      if (job.id === jobId) {
-        const updatedJob = {
-          ...job,
-          materialsUsed: [...job.materialsUsed, enrichedMaterial]
-        };
-        saveDocument('jobs', updatedJob);
-        return updatedJob;
-      }
-      return job;
-    }));
+    setJobs(prev => prev.map(job => (
+      job.id === jobId ? { ...job, materialsUsed: [...job.materialsUsed, enrichedMaterial] } : job
+    )));
+    if (targetJob) {
+      saveDocument('jobs', { ...targetJob, materialsUsed: [...targetJob.materialsUsed, enrichedMaterial] });
+    }
   };
 
   // Record Payment received from customer on custom woodwork job
   const handleRecordJobPayment = (jobId: string, payment: Omit<JobPayment, 'id'>) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
     const paymentId = `pay-${Date.now()}`;
     const dateStr = new Date().toISOString().split('T')[0];
 
@@ -1286,25 +1464,15 @@ export default function App() {
       id: paymentId
     };
 
-    let resolvedJob: Job | undefined = jobs.find(j => j.id === jobId);
+    const resolvedJob = jobs.find(j => j.id === jobId);
 
-    // 1. Log payment inside job object and persist immediately to localStorage + Firestore
-    setJobs(prev => {
-      const updatedJobs = prev.map(job => {
-        if (job.id === jobId) {
-          const updatedJob = {
-            ...job,
-            payments: [...job.payments, newPayment]
-          };
-          resolvedJob = updatedJob;
-          saveDocument('jobs', updatedJob);
-          return updatedJob;
-        }
-        return job;
-      });
-      localStorage.setItem('swedsfree_jobs', JSON.stringify(updatedJobs));
-      return updatedJobs;
-    });
+    // 1. Log payment inside job object and persist to IndexedDB/localStorage + Firestore
+    setJobs(prev => prev.map(job => (
+      job.id === jobId ? { ...job, payments: [...job.payments, newPayment] } : job
+    )));
+    if (resolvedJob) {
+      saveDocument('jobs', { ...resolvedJob, payments: [...resolvedJob.payments, newPayment] });
+    }
 
     // 2. Add as income receipt in financials list
     const financialId = `fin-inc-job-${Date.now()}`;
@@ -1317,11 +1485,7 @@ export default function App() {
       description: `Customer payment cleared (${payment.method}) for Job ID: ${jobId}`,
       referenceId: jobId
     };
-    setFinancialTransactions(prev => {
-      const updatedFin = [...prev, finTx];
-      localStorage.setItem('swedsfree_fin_transactions', JSON.stringify(updatedFin));
-      return updatedFin;
-    });
+    setFinancialTransactions(prev => [...prev, finTx]);
     saveDocument('financialTransactions', finTx);
 
     // 3. Log to Payment Audit Trail
@@ -1339,46 +1503,30 @@ export default function App() {
       modifiedBy: currentUser ? `${currentUser.name} (${currentUser.role})` : 'System Admin',
       timestamp: new Date().toISOString()
     };
-    setPaymentAuditLogs(prev => {
-      const updated = [auditEntry, ...prev];
-      localStorage.setItem('swedsfree_payment_audit_logs', JSON.stringify(updated));
-      return updated;
-    });
+    setPaymentAuditLogs(prev => [auditEntry, ...prev]);
     saveDocument('paymentAuditLogs', auditEntry);
   };
 
   // E. Manual financial ledger mutators
   const handleAddFinancialTransaction = (transaction: Omit<FinancialTransaction, 'id'>) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
     const newTx: FinancialTransaction = {
       ...transaction,
       id: `fin-manual-${Date.now()}`
     };
-    setFinancialTransactions(prev => {
-      const updated = [...prev, newTx];
-      localStorage.setItem('swedsfree_fin_transactions', JSON.stringify(updated));
-      return updated;
-    });
+    setFinancialTransactions(prev => [...prev, newTx]);
     saveDocument('financialTransactions', newTx);
   };
 
   const handleUpdateFinancialTransaction = (updatedTx: FinancialTransaction) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
-    setFinancialTransactions(prev => {
-      const updated = prev.map(t => t.id === updatedTx.id ? updatedTx : t);
-      localStorage.setItem('swedsfree_fin_transactions', JSON.stringify(updated));
-      return updated;
-    });
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
+    setFinancialTransactions(prev => prev.map(t => t.id === updatedTx.id ? updatedTx : t));
     saveDocument('financialTransactions', updatedTx);
   };
 
   const handleDeleteFinancialTransaction = (id: string) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
-    setFinancialTransactions(prev => {
-      const updated = prev.filter(t => t.id !== id);
-      localStorage.setItem('swedsfree_fin_transactions', JSON.stringify(updated));
-      return updated;
-    });
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
+    setFinancialTransactions(prev => prev.filter(t => t.id !== id));
     deleteDocument('financialTransactions', id);
   };
 
@@ -1404,67 +1552,43 @@ export default function App() {
 
   // G. Official documents mutators
   const handleAddOfficialDocument = (newDocData: Omit<OfficialDocument, 'id'>) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
     const newDoc: OfficialDocument = {
       ...newDocData,
       id: `doc-${Date.now()}`
     };
-    setOfficialDocuments(prev => {
-      const updated = [newDoc, ...prev];
-      localStorage.setItem('swedsfree_official_documents', JSON.stringify(updated));
-      return updated;
-    });
+    setOfficialDocuments(prev => [newDoc, ...prev]);
     saveDocument('officialDocuments', newDoc);
   };
 
   const handleUpdateOfficialDocument = (updatedDoc: OfficialDocument) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
-    setOfficialDocuments(prev => {
-      const updated = prev.map(d => d.id === updatedDoc.id ? updatedDoc : d);
-      localStorage.setItem('swedsfree_official_documents', JSON.stringify(updated));
-      return updated;
-    });
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
+    setOfficialDocuments(prev => prev.map(d => d.id === updatedDoc.id ? updatedDoc : d));
     saveDocument('officialDocuments', updatedDoc);
   };
 
   const handleDeleteOfficialDocument = (id: string) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
-    setOfficialDocuments(prev => {
-      const updated = prev.filter(d => d.id !== id);
-      localStorage.setItem('swedsfree_official_documents', JSON.stringify(updated));
-      return updated;
-    });
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
+    setOfficialDocuments(prev => prev.filter(d => d.id !== id));
     deleteDocument('officialDocuments', id);
   };
 
   // Fuel Request handlers
   const handleAddFuelRequest = (req: FuelRequest) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
-    setFuelRequests(prev => {
-      const updated = [req, ...prev];
-      localStorage.setItem('swedsfree_fuel_requests', JSON.stringify(updated));
-      return updated;
-    });
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
+    setFuelRequests(prev => [req, ...prev]);
     saveDocument('fuelRequests', req);
   };
 
   const handleUpdateFuelRequest = (updatedReq: FuelRequest) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
-    setFuelRequests(prev => {
-      const updated = prev.map(r => r.id === updatedReq.id ? updatedReq : r);
-      localStorage.setItem('swedsfree_fuel_requests', JSON.stringify(updated));
-      return updated;
-    });
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
+    setFuelRequests(prev => prev.map(r => r.id === updatedReq.id ? updatedReq : r));
     saveDocument('fuelRequests', updatedReq);
   };
 
   const handleDeleteFuelRequest = (id: string) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
-    setFuelRequests(prev => {
-      const updated = prev.filter(r => r.id !== id);
-      localStorage.setItem('swedsfree_fuel_requests', JSON.stringify(updated));
-      return updated;
-    });
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
+    setFuelRequests(prev => prev.filter(r => r.id !== id));
     deleteDocument('fuelRequests', id);
   };
 
@@ -1481,56 +1605,32 @@ export default function App() {
       description: `${req.fuelType} Fuel (${req.quantityLiters}L) — ${req.equipmentOrVehicle} [${req.requestNo}]`,
       referenceId: req.requestNo
     };
-    setFinancialTransactions(prev => {
-      const updated = [tx, ...prev];
-      localStorage.setItem('swedsfree_fin_transactions', JSON.stringify(updated));
-      return updated;
-    });
+    setFinancialTransactions(prev => [tx, ...prev]);
     saveDocument('financialTransactions', tx);
   };
 
   // Workshop Tools handlers
   const handleAddTool = (tool: WorkshopTool, logEntry: ToolMovementLog) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
-    setWorkshopTools(prev => {
-      const updated = [tool, ...prev];
-      localStorage.setItem('swedsfree_workshop_tools', JSON.stringify(updated));
-      return updated;
-    });
-    setToolLogs(prev => {
-      const updated = [logEntry, ...prev];
-      localStorage.setItem('swedsfree_tool_logs', JSON.stringify(updated));
-      return updated;
-    });
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
+    setWorkshopTools(prev => [tool, ...prev]);
+    setToolLogs(prev => [logEntry, ...prev]);
     saveDocument('workshopTools', tool);
     saveDocument('toolLogs', logEntry);
   };
 
   const handleUpdateTool = (updatedTool: WorkshopTool, logEntry?: ToolMovementLog) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
-    setWorkshopTools(prev => {
-      const updated = prev.map(t => t.id === updatedTool.id ? updatedTool : t);
-      localStorage.setItem('swedsfree_workshop_tools', JSON.stringify(updated));
-      return updated;
-    });
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
+    setWorkshopTools(prev => prev.map(t => t.id === updatedTool.id ? updatedTool : t));
     saveDocument('workshopTools', updatedTool);
     if (logEntry) {
-      setToolLogs(prev => {
-        const updated = [logEntry, ...prev];
-        localStorage.setItem('swedsfree_tool_logs', JSON.stringify(updated));
-        return updated;
-      });
+      setToolLogs(prev => [logEntry, ...prev]);
       saveDocument('toolLogs', logEntry);
     }
   };
 
   const handleDeleteTool = (id: string) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
-    setWorkshopTools(prev => {
-      const updated = prev.filter(t => t.id !== id);
-      localStorage.setItem('swedsfree_workshop_tools', JSON.stringify(updated));
-      return updated;
-    });
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
+    setWorkshopTools(prev => prev.filter(t => t.id !== id));
     deleteDocument('workshopTools', id);
   };
 
@@ -1541,12 +1641,8 @@ export default function App() {
   };
 
   const handleDeleteInventoryItem = (id: string) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
-    setInventory(prev => {
-      const filtered = prev.filter(item => item.id !== id);
-      localStorage.setItem('swedsfree_inventory', JSON.stringify(filtered));
-      return filtered;
-    });
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
+    setInventory(prev => prev.filter(item => item.id !== id));
     deleteDocument('inventory', id);
   };
 
@@ -1571,40 +1667,31 @@ export default function App() {
   };
 
   const handleDeleteJobMaterial = (jobId: string, itemId: string) => {
-    setJobs(prev => prev.map(job => {
-      if (job.id === jobId) {
-        const updated = {
-          ...job,
-          materialsUsed: job.materialsUsed.filter(mat => mat.itemId !== itemId)
-        };
-        saveDocument('jobs', updated);
-        return updated;
-      }
-      return job;
-    }));
+    const targetJob = jobs.find(j => j.id === jobId);
+    setJobs(prev => prev.map(job => (
+      job.id === jobId ? { ...job, materialsUsed: job.materialsUsed.filter(mat => mat.itemId !== itemId) } : job
+    )));
+    if (targetJob) {
+      saveDocument('jobs', { ...targetJob, materialsUsed: targetJob.materialsUsed.filter(mat => mat.itemId !== itemId) });
+    }
   };
 
   const handleUpdateJobPayment = (jobId: string, updatedPayment: JobPayment) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
     const targetJob = jobs.find(j => j.id === jobId);
     const oldPayment = targetJob?.payments.find(p => p.id === updatedPayment.id);
 
-    setJobs(prev => {
-      const updatedJobs = prev.map(job => {
-        if (job.id === jobId) {
-          const updatedPayments = job.payments.map(pay => pay.id === updatedPayment.id ? updatedPayment : pay);
-          const updated = {
-            ...job,
-            payments: updatedPayments
-          };
-          saveDocument('jobs', updated);
-          return updated;
-        }
-        return job;
+    setJobs(prev => prev.map(job => (
+      job.id === jobId
+        ? { ...job, payments: job.payments.map(pay => pay.id === updatedPayment.id ? updatedPayment : pay) }
+        : job
+    )));
+    if (targetJob) {
+      saveDocument('jobs', {
+        ...targetJob,
+        payments: targetJob.payments.map(pay => pay.id === updatedPayment.id ? updatedPayment : pay)
       });
-      localStorage.setItem('swedsfree_jobs', JSON.stringify(updatedJobs));
-      return updatedJobs;
-    });
+    }
 
     // Log to Payment Audit Trail
     if (targetJob && oldPayment) {
@@ -1626,35 +1713,22 @@ export default function App() {
         modifiedBy: currentUser ? `${currentUser.name} (${currentUser.role})` : 'System Admin',
         timestamp: new Date().toISOString()
       };
-      setPaymentAuditLogs(prev => {
-        const updated = [auditEntry, ...prev];
-        localStorage.setItem('swedsfree_payment_audit_logs', JSON.stringify(updated));
-        return updated;
-      });
+      setPaymentAuditLogs(prev => [auditEntry, ...prev]);
       saveDocument('paymentAuditLogs', auditEntry);
     }
   };
 
   const handleDeleteJobPayment = (jobId: string, paymentId: string) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
     const targetJob = jobs.find(j => j.id === jobId);
     const oldPayment = targetJob?.payments.find(p => p.id === paymentId);
 
-    setJobs(prev => {
-      const updatedJobs = prev.map(job => {
-        if (job.id === jobId) {
-          const updated = {
-            ...job,
-            payments: job.payments.filter(pay => pay.id !== paymentId)
-          };
-          saveDocument('jobs', updated);
-          return updated;
-        }
-        return job;
-      });
-      localStorage.setItem('swedsfree_jobs', JSON.stringify(updatedJobs));
-      return updatedJobs;
-    });
+    setJobs(prev => prev.map(job => (
+      job.id === jobId ? { ...job, payments: job.payments.filter(pay => pay.id !== paymentId) } : job
+    )));
+    if (targetJob) {
+      saveDocument('jobs', { ...targetJob, payments: targetJob.payments.filter(pay => pay.id !== paymentId) });
+    }
 
     // Log to Payment Audit Trail
     if (targetJob && oldPayment) {
@@ -1672,78 +1746,49 @@ export default function App() {
         modifiedBy: currentUser ? `${currentUser.name} (${currentUser.role})` : 'System Admin',
         timestamp: new Date().toISOString()
       };
-      setPaymentAuditLogs(prev => {
-        const updated = [auditEntry, ...prev];
-        localStorage.setItem('swedsfree_payment_audit_logs', JSON.stringify(updated));
-        return updated;
-      });
+      setPaymentAuditLogs(prev => [auditEntry, ...prev]);
       saveDocument('paymentAuditLogs', auditEntry);
     }
   };
 
   const handleUpdateCustomer = (updatedCustomer: Customer) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
-    setCustomers(prev => {
-      const updated = prev.map(c => c.id === updatedCustomer.id ? updatedCustomer : c);
-      localStorage.setItem('swedsfree_customers', JSON.stringify(updated));
-      return updated;
-    });
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
+    const affectedJobs = jobs.filter(j => j.customerId === updatedCustomer.id && j.customerName !== updatedCustomer.name);
+    setCustomers(prev => prev.map(c => c.id === updatedCustomer.id ? updatedCustomer : c));
     saveDocument('customers', updatedCustomer);
-    setJobs(prev => {
-      const updated = prev.map(j => {
-        if (j.customerId === updatedCustomer.id) {
-          const updatedJ = { ...j, customerName: updatedCustomer.name };
-          saveDocument('jobs', updatedJ);
-          return updatedJ;
-        }
-        return j;
-      });
-      localStorage.setItem('swedsfree_jobs', JSON.stringify(updated));
-      return updated;
+    setJobs(prev => prev.map(j => (
+      j.customerId === updatedCustomer.id ? { ...j, customerName: updatedCustomer.name } : j
+    )));
+    affectedJobs.forEach(j => {
+      saveDocument('jobs', { ...j, customerName: updatedCustomer.name });
     });
   };
 
   const handleUpdateEmployee = (updatedEmployee: Employee) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
-    setEmployees(prev => {
-      const updated = prev.map(emp => emp.id === updatedEmployee.id ? updatedEmployee : emp);
-      localStorage.setItem('swedsfree_employees', JSON.stringify(updated));
-      return updated;
-    });
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
+    setEmployees(prev => prev.map(emp => emp.id === updatedEmployee.id ? updatedEmployee : emp));
     saveDocument('employees', updatedEmployee);
     if (currentUser && currentUser.id === updatedEmployee.id) {
       setCurrentUser(updatedEmployee);
-      localStorage.setItem('swedsfree_current_user', JSON.stringify(updatedEmployee));
+      safeLocalStorageSet('swedsfree_current_user', JSON.stringify(updatedEmployee));
     }
   };
 
   const handleUpdateJob = (updatedJob: Job) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
-    setJobs(prev => {
-      const updated = prev.map(j => j.id === updatedJob.id ? updatedJob : j);
-      localStorage.setItem('swedsfree_jobs', JSON.stringify(updated));
-      return updated;
-    });
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
+    setJobs(prev => prev.map(j => j.id === updatedJob.id ? updatedJob : j));
     saveDocument('jobs', updatedJob);
   };
 
   const handleDeleteCustomer = (id: string) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
-    setCustomers(prev => {
-      const filtered = prev.filter(c => c.id !== id);
-      localStorage.setItem('swedsfree_customers', JSON.stringify(filtered));
-      return filtered;
-    });
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
+    setCustomers(prev => prev.filter(c => c.id !== id));
     deleteDocument('customers', id);
   };
 
   const handleDeleteEmployee = (id: string) => {
-    localStorage.setItem('swedsfree_seed_disabled', 'true');
-    setEmployees(prev => {
-      const filtered = prev.filter(emp => emp.id !== id);
-      localStorage.setItem('swedsfree_employees', JSON.stringify(filtered));
-      return filtered;
-    });
+    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
+    setEmployees(prev => prev.filter(emp => emp.id !== id));
     deleteDocument('employees', id);
   };
 
@@ -1768,7 +1813,8 @@ export default function App() {
     if (!req) return;
 
     if (employees.some(emp => emp.email.toLowerCase() === req.email.toLowerCase())) {
-      alert(`An artisan with email ${req.email} is already registered.`);
+      setSyncBannerMessage(`An artisan with email ${req.email} is already registered.`);
+      setTimeout(() => setSyncBannerMessage(null), 5000);
       return;
     }
 
@@ -1955,7 +2001,7 @@ export default function App() {
             <span className="text-[11px] font-extrabold">Back</span>
           </button>
           <img src="/logo.svg" alt="Swedswood Enterprise Logo" className="w-6 h-6 object-contain" />
-          <span className="font-display font-black text-xs uppercase tracking-wider text-amber-600 truncate">SWEDSWOOD</span>
+          <span className="font-display font-black text-xs uppercase tracking-wider text-amber-600 truncate">SWEDS WOOD ENTERPRISE</span>
         </div>
         
         <button 
@@ -1977,7 +2023,7 @@ export default function App() {
                 <img src="/logo.svg" alt="Swedswood Enterprise Logo" className="w-8 h-8 object-contain" />
               </div>
               <div>
-                <h2 className="font-display font-black text-sm uppercase tracking-wider text-amber-600">SWEDSWOOD<span className="text-slate-900 ml-1">ENTERPRISE</span></h2>
+                <h2 className="font-display font-black text-sm uppercase tracking-wider text-amber-600">SWEDS WOOD<span className="text-slate-900 ml-1">ENTERPRISE</span></h2>
                 <p className="text-[9px] text-slate-500 font-semibold tracking-widest uppercase">Invoice & Workshop System</p>
               </div>
             </div>
@@ -2167,6 +2213,52 @@ export default function App() {
       {/* Main Panel Frame */}
       <main key={sessionKey} className="flex-1 p-4 md:p-8 overflow-y-auto max-w-[1300px] mx-auto w-full relative z-10 print:!p-0 print:!m-0 print:!max-w-none print:!w-full print:!overflow-visible print:!static print:!block print:!h-auto print:!min-h-0">
         
+        {/* Persistent Cloud Save Error / Quota Alert Banner */}
+        {(cloudSyncInfo.hasError || cloudSyncInfo.pendingCount > 0) && (
+          <div className="mb-4 p-4 rounded-2xl border border-red-500/40 bg-red-950/95 text-red-100 text-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-lg print:hidden">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-black uppercase tracking-wider text-red-200">
+                  {cloudSyncInfo.isQuotaExceeded
+                    ? 'Cloud Save Blocked — Firestore Daily Write Quota Exceeded'
+                    : 'Cloud Save Incomplete — Saved Locally Only'}
+                </p>
+                <p className="text-red-200/90 leading-relaxed">
+                  {cloudSyncInfo.message || 'Recent changes could not be uploaded to Cloud Firestore yet and are queued on this computer.'}
+                  {cloudSyncInfo.pendingCount > 0 && (
+                    <span className="ml-1.5 font-black text-amber-300">
+                      ({cloudSyncInfo.pendingCount} pending change{cloudSyncInfo.pendingCount === 1 ? '' : 's'} queued locally — other computers will not see them until uploaded.)
+                    </span>
+                  )}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {cloudSyncInfo.isQuotaExceeded && (
+                <a
+                  href={FIRESTORE_QUOTA_UPGRADE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-xl font-black text-[11px] flex items-center gap-1.5 transition"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Open Firebase Quota</span>
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => void performAutoOnlineSync(false)}
+                disabled={syncStatus === 'syncing'}
+                className="px-3 py-2 bg-white/15 hover:bg-white/25 text-white rounded-xl font-black text-[11px] flex items-center gap-1.5 border border-white/20 transition cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+                <span>{syncStatus === 'syncing' ? 'Retrying...' : 'Retry Cloud Upload'}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Offline & Online Auto-Sync Status Top Banner */}
         {syncBannerMessage && (
           <motion.div 
@@ -2174,13 +2266,21 @@ export default function App() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
             className={`mb-4 p-3 rounded-2xl border text-xs font-bold flex items-center justify-between gap-3 shadow-lg print:hidden ${
-              isOnline 
-                ? 'bg-emerald-950/90 text-emerald-300 border-emerald-500/30' 
-                : 'bg-amber-950/90 text-amber-300 border-amber-500/30'
+              syncStatus === 'error'
+                ? 'bg-red-950/90 text-red-200 border-red-500/40'
+                : isOnline 
+                  ? 'bg-emerald-950/90 text-emerald-300 border-emerald-500/30' 
+                  : 'bg-amber-950/90 text-amber-300 border-amber-500/30'
             }`}
           >
             <div className="flex items-center gap-2.5">
-              {isOnline ? <Wifi className="w-4 h-4 text-emerald-400 shrink-0" /> : <WifiOff className="w-4 h-4 text-amber-400 shrink-0 animate-pulse" />}
+              {syncStatus === 'error' ? (
+                <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+              ) : isOnline ? (
+                <Wifi className="w-4 h-4 text-emerald-400 shrink-0" />
+              ) : (
+                <WifiOff className="w-4 h-4 text-amber-400 shrink-0 animate-pulse" />
+              )}
               <span>{syncBannerMessage}</span>
             </div>
             <button 
@@ -2216,29 +2316,51 @@ export default function App() {
             </button>
 
             <div className={`p-2 rounded-xl border ${
-              isOnline 
-                ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' 
-                : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+              syncStatus === 'error'
+                ? 'bg-red-500/15 text-red-400 border-red-500/30'
+                : isOnline 
+                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' 
+                  : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
             }`}>
-              {isOnline ? <Wifi className="w-4 h-4" /> : <WifiOff className="w-4 h-4 animate-pulse" />}
+              {syncStatus === 'error' ? (
+                <AlertTriangle className="w-4 h-4" />
+              ) : isOnline ? (
+                <Wifi className="w-4 h-4" />
+              ) : (
+                <WifiOff className="w-4 h-4 animate-pulse" />
+              )}
             </div>
             <div>
               <div className="flex items-center gap-2">
                 <h4 className="text-xs font-black uppercase tracking-wider text-slate-100">
-                  {isOnline ? 'System Online & Auto-Synced' : 'Offline Mode Active'}
+                  {syncStatus === 'error'
+                    ? 'Cloud Sync Error — Saved Locally Only'
+                    : isOnline
+                      ? 'System Online & Auto-Synced'
+                      : 'Offline Mode Active'}
                 </h4>
                 <span className={`px-2 py-0.5 rounded-full text-[9px] font-mono font-black uppercase ${
-                  isOnline 
-                    ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' 
-                    : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                  syncStatus === 'error'
+                    ? 'bg-red-500/20 text-red-300 border border-red-500/30'
+                    : isOnline 
+                      ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' 
+                      : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
                 }`}>
-                  {isOnline ? `Online DB Synced (${lastSyncTime})` : 'Offline (Saved Locally)'}
+                  {syncStatus === 'error'
+                    ? `${cloudSyncInfo.pendingCount} Pending Cloud Write${cloudSyncInfo.pendingCount === 1 ? '' : 's'}`
+                    : isOnline
+                      ? `Online DB Synced (${lastSyncTime})`
+                      : 'Offline (Saved Locally)'}
                 </span>
               </div>
               <p className="text-[10px] text-slate-400 font-medium mt-0.5">
-                {isOnline 
-                  ? 'Changes automatically sync to the online database when connected to internet.'
-                  : 'Working offline: All data is saved safely in local storage and will update the online database automatically when internet returns.'}
+                {syncStatus === 'error'
+                  ? (cloudSyncInfo.isQuotaExceeded
+                    ? 'Firestore daily write quota exceeded. New saves stay on this PC until quota resets or is upgraded.'
+                    : 'Cloud database rejected a write. Click Retry Cloud Upload when ready.')
+                  : isOnline 
+                    ? 'Changes automatically sync to the online database when connected to internet.'
+                    : 'Working offline: All data is saved safely in local storage and will update the online database automatically when internet returns.'}
               </p>
             </div>
           </div>
@@ -2264,7 +2386,7 @@ export default function App() {
             </button>
             {showManagementTabs && isOnline && (
               <button
-                onClick={performAutoOnlineSync}
+                onClick={() => void performAutoOnlineSync(false)}
                 disabled={syncStatus === 'syncing'}
                 className="px-3 py-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded-xl text-[10px] font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
                 title="Sync offline records to online database"
@@ -2323,6 +2445,8 @@ export default function App() {
                 onUpdateInventoryItem={handleUpdateInventoryItem}
                 onDeleteInventoryItem={handleDeleteInventoryItem}
                 onDeleteTransaction={handleDeleteInventoryTransaction}
+                showLogModalOnLoad={quickActionTrigger === 'log-inwards'}
+                onCloseLogModal={() => setQuickActionTrigger(null)}
                 currentUser={currentUser}
               />
             )}
@@ -2432,28 +2556,31 @@ export default function App() {
                     setProformaJobId(null);
                   }}
                   onSaveInvoiceRecord={(savedRecord) => {
-                    try {
-                      const rawInvs = localStorage.getItem('swedswood_saved_invoices');
-                      const currentInvs = rawInvs ? JSON.parse(rawInvs) : [];
-                      const updated = [savedRecord, ...currentInvs.filter((inv: any) => inv.id !== savedRecord.id)];
-                      localStorage.setItem('swedswood_saved_invoices', JSON.stringify(updated));
-                      saveDocument('savedInvoices', savedRecord).catch(() => {});
-                    } catch (e) {
-                      console.error(e);
-                    }
+                    void (async () => {
+                      try {
+                        const existing = await idbGet<SavedInvoice[]>('swedswood_saved_invoices');
+                        const currentInvs = Array.isArray(existing) ? existing : [];
+                        const updated = [savedRecord, ...currentInvs.filter((inv) => inv.id !== savedRecord.id)];
+                        saveLocalCollection('swedswood_saved_invoices', updated);
+                        setSavedInvoicesCount(updated.length);
+                      } catch (e) {
+                        console.error(e);
+                      }
+                    })();
                   }}
                   onDeleteInvoiceRecord={(deletedId) => {
-                    try {
-                      const rawInvs = localStorage.getItem('swedswood_saved_invoices');
-                      if (rawInvs) {
-                        const currentInvs = JSON.parse(rawInvs);
-                        const updated = currentInvs.filter((inv: any) => inv.id !== deletedId);
-                        localStorage.setItem('swedswood_saved_invoices', JSON.stringify(updated));
+                    void (async () => {
+                      try {
+                        const existing = await idbGet<SavedInvoice[]>('swedswood_saved_invoices');
+                        if (Array.isArray(existing)) {
+                          const updated = existing.filter((inv) => inv.id !== deletedId);
+                          saveLocalCollection('swedswood_saved_invoices', updated);
+                          setSavedInvoicesCount(updated.length);
+                        }
+                      } catch (e) {
+                        console.error(e);
                       }
-                      deleteDocument('savedInvoices', deletedId).catch(() => {});
-                    } catch (e) {
-                      console.error(e);
-                    }
+                    })();
                   }}
                   onCreateJob={(newJobData) => {
                     handleCreateJob(newJobData);
@@ -2535,6 +2662,7 @@ export default function App() {
                 jobs={jobs}
                 currentUser={currentUser}
                 initialOpenUploadModal={quickActionTrigger === 'upload-doc'}
+                onCloseUploadModal={() => setQuickActionTrigger(null)}
                 onAddDocument={handleAddOfficialDocument}
                 onUpdateDocument={handleUpdateOfficialDocument}
                 onDeleteDocument={handleDeleteOfficialDocument}
@@ -2559,7 +2687,7 @@ export default function App() {
                 isOnline={isOnline}
                 lastSyncTime={lastSyncTime}
                 syncStatus={syncStatus}
-                onPerformSync={performAutoOnlineSync}
+                onPerformSync={() => void performAutoOnlineSync(false)}
                 onExportBackup={handleExportBackup}
                 onImportBackup={handleImportBackup}
                 onRestoreAllDataTillToday={handleRestoreAllDataTillToday}
@@ -2574,12 +2702,7 @@ export default function App() {
                   financials: financialTransactions.length,
                   dailyLogs: dailyWorkLogs.length,
                   officialDocuments: officialDocuments.length,
-                  savedInvoices: (() => {
-                    try {
-                      const raw = localStorage.getItem('swedswood_saved_invoices');
-                      return raw ? JSON.parse(raw).length : 0;
-                    } catch { return 0; }
-                  })()
+                  savedInvoices: savedInvoicesCount
                 }}
               />
             )}

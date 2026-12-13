@@ -149,7 +149,7 @@ export default function LoginScreen({
             <img src="/logo.svg" alt="Swedswood Enterprise Logo" className="w-16 h-16 object-contain" />
           </div>
           <h1 className="font-display font-black text-2xl uppercase tracking-widest text-amber-600">
-            SWEDSWOOD<span className="text-slate-900 ml-1">ENTERPRISE</span>
+            SWEDS WOOD<span className="text-slate-900 ml-1">ENTERPRISE</span>
           </h1>
           <p className="text-xs text-slate-600 tracking-wider font-semibold uppercase mt-1 flex items-center justify-center gap-1.5">
             <span className="text-sm">🇸🇱</span> Bespoke Woodwork & Invoice Management System

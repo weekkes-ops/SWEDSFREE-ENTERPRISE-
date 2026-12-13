@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useMemo, FormEvent, ChangeEvent, KeyboardEvent } from 'react';
 import { Job, Customer, Employee, formatCurrency, JobPayment, FinancialCategory, SavedInvoice, SavedInvoiceItem, PaymentAuditLogEntry } from '../types';
-import { subscribeToCollection, saveDocument, deleteDocument, saveBatchDocuments } from '../lib/firestoreService';
+import { subscribeToCollection, saveDocument, deleteDocument, saveBatchDocuments, applyPendingOpsToCollection, pendingOpsReady } from '../lib/firestoreService';
+import { idbGet, idbSet, idbRemove, saveLocalCollection, safeLocalStorageSet, safeLocalStorageRemove } from '../lib/localCacheDb';
 import { 
   FileText, 
   Receipt, 
@@ -52,6 +53,7 @@ export { getLogoDataUrl };
 import ProformaInvoiceDesk from './ProformaInvoiceDesk';
 import EmailDispatchModal, { SYSTEM_EMAIL } from './EmailDispatchModal';
 import { printDocument } from '../utils/printHelper';
+import { showAppNotice } from '../utils/appDialog';
 
 export interface CustomInvoiceItem {
   id: string;
@@ -157,12 +159,42 @@ export default function InvoiceReceiptManager({
     return [];
   });
 
+  const hasHydratedInvoicesRef = useRef<boolean>(false);
+
   useEffect(() => {
+    let mounted = true;
     const unsub = subscribeToCollection<SavedInvoice>('savedInvoices', (items) => {
+      hasHydratedInvoicesRef.current = true;
       setSavedInvoices(items);
-      localStorage.setItem('swedswood_saved_invoices', JSON.stringify(items));
+      saveLocalCollection('swedswood_saved_invoices', items);
     });
-    return () => unsub();
+    (async () => {
+      await pendingOpsReady;
+      const idbInvoices = await idbGet<SavedInvoice[]>('swedswood_saved_invoices');
+      if (!mounted) return;
+      hasHydratedInvoicesRef.current = true;
+      if (Array.isArray(idbInvoices) && idbInvoices.length > 0) {
+        setSavedInvoices((prev) => {
+          const byId = new Map<string, SavedInvoice>();
+          idbInvoices.forEach((inv) => { if (inv?.id) byId.set(String(inv.id), inv); });
+          prev.forEach((inv) => { if (inv?.id) byId.set(String(inv.id), inv); });
+          return applyPendingOpsToCollection<SavedInvoice>('savedInvoices', Array.from(byId.values()));
+        });
+      }
+      const idbSig = await idbGet<string>('swedswood_signature_300');
+      if (mounted && idbSig) setSignatureImageUrl(idbSig);
+      const idbStamp = await idbGet<string>('swedswood_stamp_300');
+      if (mounted && idbStamp) setStampImageUrl(idbStamp);
+      const idbDocs = await idbGet<UploadedDocumentItem[]>('swedswood_uploaded_docs');
+      hasHydratedDocsRef.current = true;
+      if (mounted && Array.isArray(idbDocs) && idbDocs.length > 0) {
+        setUploadedDocs((prev) => (prev.length > 0 ? prev : idbDocs));
+      }
+    })();
+    return () => {
+      mounted = false;
+      unsub();
+    };
   }, []);
 
   const [editingSavedInvoiceId, setEditingSavedInvoiceId] = useState<string | null>(null);
@@ -174,9 +206,11 @@ export default function InvoiceReceiptManager({
   const [savedInvoiceStatusFilter, setSavedInvoiceStatusFilter] = useState<'ALL' | SavedInvoice['status']>('ALL');
   const [deleteConfirmInvoiceId, setDeleteConfirmInvoiceId] = useState<string | null>(null);
 
-  // Sync savedInvoices to localStorage
+  // Sync savedInvoices to IndexedDB + safe localStorage
   useEffect(() => {
-    localStorage.setItem('swedswood_saved_invoices', JSON.stringify(savedInvoices));
+    if (hasHydratedInvoicesRef.current) {
+      saveLocalCollection('swedswood_saved_invoices', savedInvoices);
+    }
   }, [savedInvoices]);
 
   // ==========================================
@@ -550,10 +584,12 @@ export default function InvoiceReceiptManager({
           const dataUrl = canvas.toDataURL('image/png');
           if (type === 'signature') {
             setSignatureImageUrl(dataUrl);
-            localStorage.setItem('swedswood_signature_300', dataUrl);
+            void idbSet('swedswood_signature_300', dataUrl);
+            safeLocalStorageSet('swedswood_signature_300', dataUrl);
           } else {
             setStampImageUrl(dataUrl);
-            localStorage.setItem('swedswood_stamp_300', dataUrl);
+            void idbSet('swedswood_stamp_300', dataUrl);
+            safeLocalStorageSet('swedswood_stamp_300', dataUrl);
           }
         }
       };
@@ -565,13 +601,16 @@ export default function InvoiceReceiptManager({
   const handleReset300x300Images = () => {
     setSignatureImageUrl(DEFAULT_300X300_SIGNATURE);
     setStampImageUrl(DEFAULT_300X300_STAMP);
-    localStorage.removeItem('swedswood_signature_300');
-    localStorage.removeItem('swedswood_stamp_300');
+    void idbRemove('swedswood_signature_300');
+    void idbRemove('swedswood_stamp_300');
+    safeLocalStorageRemove('swedswood_signature_300');
+    safeLocalStorageRemove('swedswood_stamp_300');
   };
 
   // ==========================================
   // UPLOADED INVOICE / RECEIPT DOCUMENTS STATE
   // ==========================================
+  const hasHydratedDocsRef = useRef<boolean>(false);
   const [uploadedDocs, setUploadedDocs] = useState<UploadedDocumentItem[]>(() => {
     try {
       const saved = localStorage.getItem('swedswood_uploaded_docs');
@@ -582,10 +621,8 @@ export default function InvoiceReceiptManager({
   });
 
   useEffect(() => {
-    try {
-      localStorage.setItem('swedswood_uploaded_docs', JSON.stringify(uploadedDocs));
-    } catch (e) {
-      console.error("Failed to store uploaded docs", e);
+    if (hasHydratedDocsRef.current) {
+      saveLocalCollection('swedswood_uploaded_docs', uploadedDocs);
     }
   }, [uploadedDocs]);
 
@@ -628,38 +665,22 @@ export default function InvoiceReceiptManager({
   };
 
   const handlePrintUploadedDoc = (doc: UploadedDocumentItem) => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
-      alert("Please allow popups to open the print view for this document.");
-      return;
-    }
-    if (doc.fileType === 'image') {
-      printWindow.document.write(`
-        <!DOCTYPE html>
+    const printHtml = doc.fileType === 'image'
+      ? `<!DOCTYPE html>
         <html>
           <head>
             <title>Print ${doc.docType} Scan - ${doc.fileName}</title>
             <style>
               body { margin: 0; padding: 20px; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; background: #ffffff; font-family: sans-serif; }
-              img { max-width: 100%; height: auto; max-height: 90vh; object-fit: contain; box-shadow: 0 4px 12px rgba(0,0,0,0.1); border-radius: 4px; }
-              .header { margin-bottom: 12px; font-size: 12px; color: #64748b; font-weight: bold; text-transform: uppercase; letter-spacing: 1px; }
-              @media print {
-                body { padding: 0; background: #fff; }
-                .header { display: none; }
-                img { max-height: 100vh; width: 100%; box-shadow: none; border-radius: 0; }
-              }
+              img { max-width: 100%; height: auto; max-height: 95vh; object-fit: contain; }
+              @media print { body { padding: 0; } img { max-height: 100vh; width: 100%; } }
             </style>
           </head>
           <body>
-            <div class="header">SWEDSWOOD ENTERPRISE - OFFICIAL ${doc.docType} PRINTOUT</div>
-            <img src="${doc.fileDataUrl}" onload="window.print();" />
+            <img src="${doc.fileDataUrl}" />
           </body>
-        </html>
-      `);
-      printWindow.document.close();
-    } else {
-      printWindow.document.write(`
-        <!DOCTYPE html>
+        </html>`
+      : `<!DOCTYPE html>
         <html>
           <head>
             <title>Print ${doc.docType} PDF - ${doc.fileName}</title>
@@ -671,10 +692,41 @@ export default function InvoiceReceiptManager({
           <body>
             <iframe src="${doc.fileDataUrl}"></iframe>
           </body>
-        </html>
-      `);
-      printWindow.document.close();
+        </html>`;
+
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(iframe);
+
+    const frameDoc = iframe.contentDocument || iframe.contentWindow?.document;
+    if (!frameDoc || !iframe.contentWindow) {
+      document.body.removeChild(iframe);
+      showAppNotice('Unable to prepare document print frame. Please use Download instead.', 'error', 'Print Unavailable');
+      return;
     }
+
+    frameDoc.open();
+    frameDoc.write(printHtml);
+    frameDoc.close();
+
+    window.setTimeout(() => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch {
+        showAppNotice('Browser print could not be triggered inside this preview. Please use Download instead.', 'warning', 'Print Fallback');
+      } finally {
+        window.setTimeout(() => {
+          if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+        }, 1500);
+      }
+    }, 350);
   };
 
   // Helper to generate or view a 100% Full Payment Clearance Receipt
@@ -754,7 +806,8 @@ export default function InvoiceReceiptManager({
     note: string
   ) => {
     if (amount <= 0) {
-      alert("Please enter a valid payment amount greater than zero.");
+      setSaveToast("Please enter a valid payment amount greater than zero.");
+      setTimeout(() => setSaveToast(null), 3500);
       return;
     }
     const newPayment: JobPayment = {
@@ -1256,7 +1309,21 @@ export default function InvoiceReceiptManager({
       return [newRecord, ...prev];
     });
 
-    saveDocument('savedInvoices', newRecord);
+    setEditingSavedInvoiceId(recordId);
+    setSaveToast(`Saving Invoice #${newRecord.invoiceNo}...`);
+    saveDocument('savedInvoices', newRecord)
+      .then((cloudSaved) => {
+        setSaveToast(
+          cloudSaved
+            ? `Invoice #${newRecord.invoiceNo} saved & synced to Cloud Firestore!`
+            : `Invoice #${newRecord.invoiceNo} saved LOCALLY ONLY — Cloud sync pending/blocked.`
+        );
+        setTimeout(() => setSaveToast(null), 4000);
+      })
+      .catch(() => {
+        setSaveToast(`Invoice #${newRecord.invoiceNo} saved locally — Cloud sync error.`);
+        setTimeout(() => setSaveToast(null), 4000);
+      });
 
     if (activeInvoice && onUpdateJob) {
       onUpdateJob({
@@ -1267,10 +1334,6 @@ export default function InvoiceReceiptManager({
         customerName: invoiceCustomerName || activeInvoice.customerName
       });
     }
-
-    setEditingSavedInvoiceId(recordId);
-    setSaveToast(`Invoice #${newRecord.invoiceNo} saved & synced to job!`);
-    setTimeout(() => setSaveToast(null), 3000);
   };
 
   const handleImportJobMaterials = () => {
@@ -1339,11 +1402,45 @@ export default function InvoiceReceiptManager({
     if (file) {
       const reader = new FileReader();
       reader.onload = (event) => {
-        if (event.target?.result) {
-          setInvoiceLogoUrl(event.target.result as string);
+        const rawUrl = event.target?.result as string;
+        if (!rawUrl) return;
+        const applyLogo = (finalUrl: string) => {
+          setInvoiceLogoUrl(finalUrl);
           setSaveToast('Invoice logo updated from image upload!');
           setTimeout(() => setSaveToast(null), 2500);
+        };
+        if (file.type.includes('svg')) {
+          applyLogo(rawUrl);
+          return;
         }
+        const img = new Image();
+        img.onload = () => {
+          const MAX_DIM = 400;
+          let width = img.width || 300;
+          let height = img.height || 300;
+          if (width > MAX_DIM || height > MAX_DIM) {
+            if (width >= height) {
+              height = Math.round((height * MAX_DIM) / width);
+              width = MAX_DIM;
+            } else {
+              width = Math.round((width * MAX_DIM) / height);
+              height = MAX_DIM;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            applyLogo(rawUrl);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          const resizedPng = canvas.toDataURL('image/png');
+          applyLogo(resizedPng.length < rawUrl.length ? resizedPng : rawUrl);
+        };
+        img.onerror = () => applyLogo(rawUrl);
+        img.src = rawUrl;
       };
       reader.readAsDataURL(file);
     }
@@ -1486,13 +1583,7 @@ export default function InvoiceReceiptManager({
   };
 
   const handleDeleteSavedInvoice = (id: string) => {
-    setSavedInvoices(prev => {
-      const filtered = prev.filter(inv => inv.id !== id);
-      try {
-        localStorage.setItem('swedswood_saved_invoices', JSON.stringify(filtered));
-      } catch (e) {}
-      return filtered;
-    });
+    setSavedInvoices(prev => prev.filter(inv => inv.id !== id));
     deleteDocument('savedInvoices', id);
     if (editingSavedInvoiceId === id) {
       setEditingSavedInvoiceId(null);
@@ -1815,7 +1906,8 @@ export default function InvoiceReceiptManager({
       setSelectedBulkJobIds([]);
     } catch (error) {
       console.error("Bulk export failed:", error);
-      alert("Something went wrong during bulk PDF export. Please try again.");
+      setSaveToast("Something went wrong during bulk PDF export. Please try again.");
+      setTimeout(() => setSaveToast(null), 4000);
     } finally {
       setIsExporting(false);
       setExportProgress(0);
@@ -1824,7 +1916,8 @@ export default function InvoiceReceiptManager({
 
   const handleBulkPrintInvoices = () => {
     if (selectedBulkJobIds.length === 0) {
-      alert("Please select at least one invoice to print.");
+      setSaveToast("Please select at least one invoice to print.");
+      setTimeout(() => setSaveToast(null), 3500);
       return;
     }
     setIsBulkModalOpen(false);
@@ -1836,7 +1929,8 @@ export default function InvoiceReceiptManager({
 
   const handleBulkPrintReceipts = () => {
     if (selectedBulkReceiptIds.length === 0) {
-      alert("Please select at least one receipt to print.");
+      setSaveToast("Please select at least one receipt to print.");
+      setTimeout(() => setSaveToast(null), 3500);
       return;
     }
     setIsBulkModalOpen(false);
@@ -1908,7 +2002,7 @@ export default function InvoiceReceiptManager({
       setSelectedBulkReceiptIds([]);
     } catch (error) {
       console.error("Bulk receipt export failed:", error);
-      alert("Something went wrong during bulk receipt export. Please try again.");
+      showAppNotice("Something went wrong during bulk receipt export. Please try again.", 'error', 'Bulk Export Error');
     } finally {
       setIsExporting(false);
       setExportProgress(0);
@@ -6406,7 +6500,7 @@ export default function InvoiceReceiptManager({
                 <button
                   type="button"
                   onClick={() => {
-                    localStorage.removeItem('swedsfree_email_logs');
+                    safeLocalStorageRemove('swedsfree_email_logs');
                     setIsEmailHistoryOpen(false);
                   }}
                   className="text-xs text-red-600 hover:text-red-700 font-bold cursor-pointer"

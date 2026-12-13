@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { printDocument } from '../utils/printHelper';
+import { requestAppConfirm, showAppNotice } from '../utils/appDialog';
 
 interface JobManagerProps {
   jobs: Job[];
@@ -323,7 +324,7 @@ export default function JobManager({
     if (!item) return;
 
     if (item.currentStock < materialQty) {
-      alert(`Insufficient Inventory! Only ${item.currentStock} ${item.unit} available for ${item.name}.`);
+      showAppNotice(`Insufficient Inventory! Only ${item.currentStock} ${item.unit} available for ${item.name}.`, 'warning', 'Insufficient Inventory');
       return;
     }
 
@@ -358,7 +359,7 @@ export default function JobManager({
     const targetJobId = selectedJob.id;
 
     if (paymentAmount > remaining) {
-      alert(`Overpayment warning: Remaining outstanding is only ${formatCurrency(remaining)}. Adjusting payment amount to match exactly.`);
+      showAppNotice(`Overpayment notice: Remaining outstanding is only ${formatCurrency(remaining)}. Adjusted payment amount to match exactly.`, 'info', 'Payment Adjusted');
       onRecordJobPayment(targetJobId, {
         amount: remaining,
         date: new Date().toISOString().split('T')[0],
@@ -551,16 +552,23 @@ export default function JobManager({
                         </span>
                         {!isAuditor && onDeleteJob && (
                           <button
-                            onClick={(evt) => {
+                            type="button"
+                            onClick={async (evt) => {
                               evt.stopPropagation();
-                              if (window.confirm(`Delete job "${job.title}"?`)) {
+                              const confirmed = await requestAppConfirm({
+                                title: 'Delete Job',
+                                message: `Delete job "${job.title}"?`,
+                                confirmLabel: 'Delete Job',
+                                destructive: true,
+                              });
+                              if (confirmed) {
                                 onDeleteJob(job.id);
                                 if (selectedJob?.id === job.id) {
                                   setSelectedJob(null);
                                 }
                               }
                             }}
-                            className="p-1 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition"
+                            className="p-1 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition cursor-pointer"
                             title="Delete Job"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -641,8 +649,15 @@ export default function JobManager({
                       )}
                       {!isAuditor && onDeleteJob && (
                         <button
-                          onClick={() => {
-                            if (window.confirm(`Are you sure you want to delete job "${activeSelectedJob.title}"? This action cannot be undone.`)) {
+                          type="button"
+                          onClick={async () => {
+                            const confirmed = await requestAppConfirm({
+                              title: 'Delete Woodwork Job',
+                              message: `Are you sure you want to delete job "${activeSelectedJob.title}"? This action cannot be undone.`,
+                              confirmLabel: 'Delete Job',
+                              destructive: true,
+                            });
+                            if (confirmed) {
                               onDeleteJob(activeSelectedJob.id);
                               setSelectedJob(null);
                             }
@@ -917,8 +932,15 @@ export default function JobManager({
                             {!isAuditor && onDeleteJobMaterial && (
                               <td className="py-2 px-3 text-center">
                                 <button
-                                  onClick={() => {
-                                    if (window.confirm(`Delete material log for "${mat.name}"?`)) {
+                                  type="button"
+                                  onClick={async () => {
+                                    const confirmed = await requestAppConfirm({
+                                      title: 'Delete Material Log',
+                                      message: `Delete material log for "${mat.name}"?`,
+                                      confirmLabel: 'Delete Log',
+                                      destructive: true,
+                                    });
+                                    if (confirmed) {
                                       onDeleteJobMaterial(activeSelectedJob.id, mat.itemId);
                                     }
                                   }}

@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { Employee, Job, DailyWorkLog } from '../types';
 import { printDocument } from '../utils/printHelper';
+import { requestAppConfirm, showAppNotice } from '../utils/appDialog';
 
 interface DailyWorkManagerProps {
   employees: Employee[];
@@ -282,14 +283,47 @@ export default function DailyWorkManager({
 
   const processFile = (file: File) => {
     if (!file.type.startsWith('image/')) {
-      alert('Please upload an image file (PNG, JPG, WEBP).');
+      showAppNotice('Please upload an image file (PNG, JPG, WEBP).', 'warning', 'Unsupported File');
       return;
     }
     const reader = new FileReader();
     reader.onload = (event) => {
-      if (event.target?.result) {
-        setImagePreview(event.target.result as string);
+      const rawDataUrl = event.target?.result as string;
+      if (!rawDataUrl) return;
+      if (file.type.includes('svg')) {
+        setImagePreview(rawDataUrl);
+        return;
       }
+      const img = new Image();
+      img.onload = () => {
+        const MAX_DIM = 1200;
+        let width = img.width || 900;
+        let height = img.height || 900;
+        if (width > MAX_DIM || height > MAX_DIM) {
+          if (width >= height) {
+            height = Math.round((height * MAX_DIM) / width);
+            width = MAX_DIM;
+          } else {
+            width = Math.round((width * MAX_DIM) / height);
+            height = MAX_DIM;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          setImagePreview(rawDataUrl);
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        const compressed = canvas.toDataURL('image/jpeg', 0.78);
+        setImagePreview(compressed.length < rawDataUrl.length ? compressed : rawDataUrl);
+      };
+      img.onerror = () => setImagePreview(rawDataUrl);
+      img.src = rawDataUrl;
     };
     reader.readAsDataURL(file);
   };
@@ -317,20 +351,20 @@ export default function DailyWorkManager({
     e.preventDefault();
     
     if (isRecording) {
-      alert('Please stop your active voice recording before submitting the work log.');
+      showAppNotice('Please stop your active voice recording before submitting the work log.', 'warning', 'Recording Active');
       return;
     }
     if (!employeeId) {
-      alert('Please select an Artisan.');
+      showAppNotice('Please select an Artisan.', 'warning', 'Artisan Required');
       return;
     }
     if (!location) {
-      alert('Please specify the location.');
+      showAppNotice('Please specify the location.', 'warning', 'Location Required');
       return;
     }
     const finalComment = comment.trim() || (voiceNoteUrl ? 'Voice progress message attached by artisan.' : '');
     if (!voiceNoteUrl && finalComment.length < 10) {
-      alert('Please add a descriptive comment of at least 10 characters or record a voice progress message.');
+      showAppNotice('Please add a descriptive comment of at least 10 characters or record a voice progress message.', 'warning', 'Work Summary Required');
       return;
     }
     
@@ -460,8 +494,15 @@ export default function DailyWorkManager({
                   {/* Delete Button & Time Badge */}
                   {!isAuditor && onDeleteWorkLog && (
                     <button
-                      onClick={() => {
-                        if (window.confirm(`Delete daily work log entry from ${log.employeeName} (${log.date})?`)) {
+                      type="button"
+                      onClick={async () => {
+                        const confirmed = await requestAppConfirm({
+                          title: 'Delete Daily Work Log',
+                          message: `Delete daily work log entry from ${log.employeeName} (${log.date})?`,
+                          confirmLabel: 'Delete Entry',
+                          destructive: true,
+                        });
+                        if (confirmed) {
                           onDeleteWorkLog(log.id);
                         }
                       }}

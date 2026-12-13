@@ -346,6 +346,9 @@ button.bg-wood-700:hover {
   #daily-work-print-area,
   #settings-print-area,
   #manual-print-area,
+  #fuel-print-area,
+  #fuel-single-print-area,
+  #tools-print-area,
   #passwords-print-area,
   #print-area {
     display: none !important;

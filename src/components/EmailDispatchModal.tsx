@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { formatCurrency } from '../types';
+import { safeLocalStorageSet } from '../lib/localCacheDb';
 
 export const SYSTEM_EMAIL = 'swedswoodinfo@gmail.com';
 export const WORKSHOP_NAME = 'Swedswood Enterprise';
@@ -253,7 +254,7 @@ export default function EmailDispatchModal({
         formattedDate: new Date().toLocaleString()
       };
       existingLogs.unshift(newEntry);
-      localStorage.setItem('swedsfree_email_logs', JSON.stringify(existingLogs.slice(0, 100)));
+      safeLocalStorageSet('swedsfree_email_logs', JSON.stringify(existingLogs.slice(0, 100)));
     } catch (e) {
       console.error('Error saving email log:', e);
     }

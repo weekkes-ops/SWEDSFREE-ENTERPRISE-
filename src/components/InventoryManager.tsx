@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { printDocument } from '../utils/printHelper';
+import { requestAppConfirm, showAppNotice } from '../utils/appDialog';
 
 interface InventoryManagerProps {
   inventory: InventoryItem[];
@@ -41,6 +42,8 @@ interface InventoryManagerProps {
   onUpdateInventoryItem?: (item: InventoryItem) => void;
   onDeleteInventoryItem?: (id: string) => void;
   onDeleteTransaction?: (id: string) => void;
+  showLogModalOnLoad?: boolean;
+  onCloseLogModal?: () => void;
   currentUser?: Employee | null;
 }
 
@@ -53,6 +56,8 @@ export default function InventoryManager({
   onUpdateInventoryItem,
   onDeleteInventoryItem,
   onDeleteTransaction,
+  showLogModalOnLoad = false,
+  onCloseLogModal,
   currentUser
 }: InventoryManagerProps) {
   const isAuditor = currentUser?.role === 'Auditor';
@@ -357,6 +362,22 @@ export default function InventoryManager({
     setShowLogModal(true);
   };
 
+  useEffect(() => {
+    if (showLogModalOnLoad) {
+      if (inventory.length > 0) {
+        handleOpenLogModal('STOCK_IN');
+      } else {
+        setShowNewItemModal(true);
+        if (onCloseLogModal) onCloseLogModal();
+      }
+    }
+  }, [showLogModalOnLoad]);
+
+  const handleCloseLogModal = () => {
+    setShowLogModal(false);
+    if (onCloseLogModal) onCloseLogModal();
+  };
+
   const handleSubmitNewItem = (e: FormEvent) => {
     e.preventDefault();
     if (!newItemName.trim() || !newItemPurpose.trim()) return;
@@ -416,7 +437,7 @@ export default function InventoryManager({
     if (!item || !logPurpose.trim()) return;
 
     if (logType === 'STOCK_OUT' && item.currentStock < logQuantity) {
-      alert(`Insufficient Stock! Current balance for ${item.name} is ${item.currentStock} ${item.unit}. Cannot stock out ${logQuantity} ${item.unit}.`);
+      showAppNotice(`Insufficient Stock! Current balance for ${item.name} is ${item.currentStock} ${item.unit}. Cannot stock out ${logQuantity} ${item.unit}.`, 'warning', 'Insufficient Stock');
       return;
     }
 
@@ -446,7 +467,7 @@ export default function InventoryManager({
       referenceId: logReferenceId || undefined
     });
 
-    setShowLogModal(false);
+    handleCloseLogModal();
   };
 
   // Unify all transactions + any job material allocations into a single comprehensive Audit Trail
@@ -904,8 +925,15 @@ export default function InventoryManager({
                       <td className="py-3 px-4 text-center">
                         {!tx.id.startsWith('audit-job-') && (
                           <button
-                            onClick={() => {
-                              if (window.confirm(`Delete inventory audit record for "${tx.itemName}"?`)) {
+                            type="button"
+                            onClick={async () => {
+                              const confirmed = await requestAppConfirm({
+                                title: 'Delete Inventory Audit Record',
+                                message: `Delete inventory audit record for "${tx.itemName}"?`,
+                                confirmLabel: 'Delete Record',
+                                destructive: true,
+                              });
+                              if (confirmed) {
                                 onDeleteTransaction(tx.id);
                               }
                             }}
@@ -2139,7 +2167,8 @@ export default function InventoryManager({
                   </p>
                 </div>
                 <button 
-                  onClick={() => setShowLogModal(false)}
+                  type="button"
+                  onClick={handleCloseLogModal}
                   className="text-white hover:opacity-75 font-bold text-xl cursor-pointer"
                 >
                   &times;
@@ -2333,7 +2362,7 @@ export default function InventoryManager({
                 <div className="flex gap-2 pt-2">
                   <button 
                     type="button" 
-                    onClick={() => setShowLogModal(false)}
+                    onClick={handleCloseLogModal}
                     className="flex-1 py-2.5 rounded-xl border border-gray-200 text-gray-500 hover:bg-gray-50 text-sm font-bold transition cursor-pointer"
                   >
                     Cancel

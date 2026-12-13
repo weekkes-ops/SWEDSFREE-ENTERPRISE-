@@ -1,6 +1,6 @@
 {
-  "name": "SWED WOOD WORK MANAGEMENT SYSTEM",
-  "description": "Professional modern woodwork tracking management system for SWEDSFREE ENTERPRISE featuring inventory logs, customer and employee registration, job lists, analytics, and reports.",
+  "name": "SWEDS WOOD ENTERPRISE",
+  "description": "Professional modern woodwork tracking management system for SWEDS WOOD ENTERPRISE featuring inventory logs, customer and employee registration, job lists, analytics, and reports.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

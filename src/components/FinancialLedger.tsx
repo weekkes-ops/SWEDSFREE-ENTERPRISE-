@@ -1,6 +1,7 @@
 import { useState, FormEvent } from 'react';
 import { FinancialTransaction, FinancialCategory, formatCurrency, Employee } from '../types';
 import { printDocument } from '../utils/printHelper';
+import { requestAppConfirm } from '../utils/appDialog';
 import { 
   Plus, 
   TrendingUp, 
@@ -152,8 +153,14 @@ export default function FinancialLedger({
     setEditingTransaction(null);
   };
 
-  const handleDelete = (id: string) => {
-    if (window.confirm("Are you sure you want to permanently delete this transaction record?")) {
+  const handleDelete = async (id: string) => {
+    const confirmed = await requestAppConfirm({
+      title: 'Delete Transaction Record',
+      message: 'Are you sure you want to permanently delete this transaction record?',
+      confirmLabel: 'Delete Transaction',
+      destructive: true,
+    });
+    if (confirmed) {
       if (onDeleteTransaction) {
         onDeleteTransaction(id);
       }

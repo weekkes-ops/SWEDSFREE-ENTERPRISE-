@@ -32,6 +32,7 @@ import {
 import { printDocument } from '../utils/printHelper';
 import { getLogoDataUrl } from '../utils/pdfGenerator';
 import { getNextAscendingReference, commitAscendingReference } from '../utils/referenceSequencer';
+import { requestAppConfirm, showAppNotice } from '../utils/appDialog';
 
 interface FuelRequestManagerProps {
   fuelRequests: FuelRequest[];
@@ -184,11 +185,11 @@ export default function FuelRequestManager({
     const qty = parseFloat(quantityLiters) || 0;
     const rate = parseFloat(unitCost) || 0;
     if (qty <= 0) {
-      alert('Please enter a valid fuel quantity in Liters greater than 0.');
+      showAppNotice('Please enter a valid fuel quantity in Liters greater than 0.', 'warning', 'Invalid Quantity');
       return;
     }
     if (!equipmentOrVehicle.trim() || !purpose.trim()) {
-      alert('Please specify the Equipment/Vehicle and Purpose for this fuel request.');
+      showAppNotice('Please specify the Equipment/Vehicle and Purpose for this fuel request.', 'warning', 'Details Required');
       return;
     }
 
@@ -484,7 +485,7 @@ export default function FuelRequestManager({
       doc.save(`SwedsWood_Fuel_Register_${new Date().toISOString().split('T')[0]}.pdf`);
     } catch (err) {
       console.error('Error generating Fuel Register PDF:', err);
-      alert('Failed to generate Fuel Register PDF.');
+      showAppNotice('Failed to generate Fuel Register PDF.', 'error', 'PDF Export Error');
     } finally {
       setIsDownloadingPdf(false);
     }
@@ -586,7 +587,7 @@ export default function FuelRequestManager({
       doc.save(`SwedsWood_Fuel_Voucher_${req.requestNo}.pdf`);
     } catch (err) {
       console.error('Error generating Fuel Voucher PDF:', err);
-      alert('Failed to generate Fuel Voucher PDF.');
+      showAppNotice('Failed to generate Fuel Voucher PDF.', 'error', 'PDF Export Error');
     } finally {
       setIsDownloadingPdf(false);
     }
@@ -922,8 +923,14 @@ export default function FuelRequestManager({
                         {canApprove && (
                           <button
                             type="button"
-                            onClick={() => {
-                              if (window.confirm(`Delete fuel request ${req.requestNo}?`)) {
+                            onClick={async () => {
+                              const confirmed = await requestAppConfirm({
+                                title: 'Delete Fuel Request',
+                                message: `Delete fuel request ${req.requestNo}?`,
+                                confirmLabel: 'Delete Request',
+                                destructive: true,
+                              });
+                              if (confirmed) {
                                 onDeleteFuelRequest(req.id);
                               }
                             }}

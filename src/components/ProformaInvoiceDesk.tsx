@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { Customer, Job, Employee, SavedInvoice, SavedInvoiceItem, formatCurrency } from '../types';
-import { saveDocument, deleteDocument, subscribeToCollection } from '../lib/firestoreService';
+import { saveDocument, deleteDocument, subscribeToCollection, applyPendingOpsToCollection, pendingOpsReady } from '../lib/firestoreService';
+import { idbGet, idbSet, idbRemove, saveLocalCollection, safeLocalStorageSet, safeLocalStorageRemove } from '../lib/localCacheDb';
 import { buildProformaInvoicePdfContent, ProformaPdfItem, getLogoDataUrl } from '../utils/pdfGenerator';
 import { printDocument } from '../utils/printHelper';
+import { showAppNotice } from '../utils/appDialog';
 import { jsPDF } from 'jspdf';
 import { 
   FileSpreadsheet, 
@@ -188,13 +190,47 @@ export default function ProformaInvoiceDesk({
     if (file) {
       const reader = new FileReader();
       reader.onload = (event) => {
-        if (event.target?.result) {
-          const newUrl = event.target.result as string;
-          setLogoUrl(newUrl);
-          localStorage.setItem('swedswood_proforma_logo_url', newUrl);
+        const rawUrl = event.target?.result as string;
+        if (!rawUrl) return;
+        const applyLogo = (finalUrl: string) => {
+          setLogoUrl(finalUrl);
+          void idbSet('swedswood_proforma_logo_url', finalUrl);
+          safeLocalStorageSet('swedswood_proforma_logo_url', finalUrl);
           setSaveToast('Proforma invoice logo updated!');
           setTimeout(() => setSaveToast(null), 2500);
+        };
+        if (file.type.includes('svg')) {
+          applyLogo(rawUrl);
+          return;
         }
+        const img = new Image();
+        img.onload = () => {
+          const MAX_DIM = 400;
+          let width = img.width || 300;
+          let height = img.height || 300;
+          if (width > MAX_DIM || height > MAX_DIM) {
+            if (width >= height) {
+              height = Math.round((height * MAX_DIM) / width);
+              width = MAX_DIM;
+            } else {
+              width = Math.round((width * MAX_DIM) / height);
+              height = MAX_DIM;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            applyLogo(rawUrl);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          const resizedPng = canvas.toDataURL('image/png');
+          applyLogo(resizedPng.length < rawUrl.length ? resizedPng : rawUrl);
+        };
+        img.onerror = () => applyLogo(rawUrl);
+        img.src = rawUrl;
       };
       reader.readAsDataURL(file);
     }
@@ -202,7 +238,8 @@ export default function ProformaInvoiceDesk({
 
   const handleResetLogo = () => {
     setLogoUrl('/logo.svg');
-    localStorage.removeItem('swedswood_proforma_logo_url');
+    void idbRemove('swedswood_proforma_logo_url');
+    safeLocalStorageRemove('swedswood_proforma_logo_url');
     setSaveToast('Reset to default system logo');
     setTimeout(() => setSaveToast(null), 2000);
   };
@@ -355,17 +392,31 @@ export default function ProformaInvoiceDesk({
     }
   }, [initialCustomerId, initialJobId, customers, jobs]);
 
-  // Real-time Firestore synchronization for all saved invoices
+  // Real-time Firestore + IndexedDB synchronization for all saved invoices
   useEffect(() => {
+    let mounted = true;
     const unsub = subscribeToCollection<SavedInvoice>('savedInvoices', (items) => {
-      if (items && items.length > 0) {
+      if (Array.isArray(items)) {
         setAllSavedInvoices(items);
-        try {
-          localStorage.setItem('swedswood_saved_invoices', JSON.stringify(items));
-        } catch (e) {}
+        saveLocalCollection('swedswood_saved_invoices', items);
       }
     });
-    return () => unsub();
+    (async () => {
+      await pendingOpsReady;
+      const idbInvoices = await idbGet<SavedInvoice[]>('swedswood_saved_invoices');
+      if (mounted && Array.isArray(idbInvoices) && idbInvoices.length > 0) {
+        const merged = applyPendingOpsToCollection<SavedInvoice>('savedInvoices', idbInvoices);
+        setAllSavedInvoices((prev) => (prev.length >= merged.length ? applyPendingOpsToCollection<SavedInvoice>('savedInvoices', prev) : merged));
+      }
+      const idbLogo = await idbGet<string>('swedswood_proforma_logo_url');
+      if (mounted && idbLogo) {
+        setLogoUrl(idbLogo);
+      }
+    })();
+    return () => {
+      mounted = false;
+      unsub();
+    };
   }, []);
 
   // Admin & Authorization Privileges
@@ -507,9 +558,7 @@ export default function ProformaInvoiceDesk({
 
     setAllSavedInvoices((prev) => {
       const filtered = prev.filter((inv) => inv.id !== id);
-      try {
-        localStorage.setItem('swedswood_saved_invoices', JSON.stringify(filtered));
-      } catch (e) {}
+      saveLocalCollection('swedswood_saved_invoices', filtered);
       return filtered;
     });
 
@@ -542,9 +591,7 @@ export default function ProformaInvoiceDesk({
 
     setAllSavedInvoices((prev) => {
       const mapped = prev.map((inv) => (inv.id === id ? updated : inv));
-      try {
-        localStorage.setItem('swedswood_saved_invoices', JSON.stringify(mapped));
-      } catch (e) {}
+      saveLocalCollection('swedswood_saved_invoices', mapped);
       return mapped;
     });
 
@@ -704,7 +751,7 @@ export default function ProformaInvoiceDesk({
 
   const handleRemoveItem = (id: string) => {
     if (items.length <= 1) {
-      alert('A proforma invoice requires at least one woodwork line item.');
+      showAppNotice('A proforma invoice requires at least one woodwork line item.', 'warning', 'Line Item Required');
       return;
     }
     setItems(items.filter(i => i.id !== id));
@@ -824,8 +871,9 @@ export default function ProformaInvoiceDesk({
       lastUpdated: new Date().toISOString()
     };
 
+    let cloudSaved = false;
     try {
-      await saveDocument('savedInvoices', record);
+      cloudSaved = await saveDocument('savedInvoices', record);
     } catch (e) {
       console.warn('Firestore proforma save notice:', e);
     }
@@ -833,9 +881,7 @@ export default function ProformaInvoiceDesk({
     setAllSavedInvoices((prev) => {
       const filtered = prev.filter((inv: SavedInvoice) => inv.id !== record.id);
       const updated = [record, ...filtered];
-      try {
-        localStorage.setItem('swedswood_saved_invoices', JSON.stringify(updated));
-      } catch (e) {}
+      saveLocalCollection('swedswood_saved_invoices', updated);
       return updated;
     });
 
@@ -844,15 +890,17 @@ export default function ProformaInvoiceDesk({
     }
 
     setSaveToast(
-      isEditing
-        ? `Proforma ${proformaNo} successfully updated in archive!`
-        : `Proforma ${proformaNo} successfully saved to archive!`
+      cloudSaved
+        ? isEditing
+          ? `Proforma ${proformaNo} updated & synced to Cloud Firestore!`
+          : `Proforma ${proformaNo} saved & synced to Cloud Firestore!`
+        : `Proforma ${proformaNo} saved LOCALLY ONLY — Cloud sync pending/blocked.`
     );
-    setTimeout(() => setSaveToast(null), 3000);
+    setTimeout(() => setSaveToast(null), 4000);
   };
 
   // WhatsApp Share
-  const handleShareWhatsApp = () => {
+  const handleShareWhatsApp = async () => {
     const text = 
 `*SWEDS WOOD — PROFORMA INVOICE QUOTATION*
 📋 *Ref No:* ${proformaNo}
@@ -877,9 +925,13 @@ _For questions or deposit confirmation, please contact Sweds Wood Workshop (+232
     const encoded = encodeURIComponent(text);
     const cleanPhone = (activeCustomer.phone || '').replace(/[^0-9]/g, '');
     if (cleanPhone) {
-      window.open(`https://wa.me/${cleanPhone}?text=${encoded}`, '_blank');
+      const opened = window.open(`https://wa.me/${cleanPhone}?text=${encoded}`, '_blank', 'noopener,noreferrer');
+      if (!opened) {
+        await navigator.clipboard.writeText(text).catch(() => {});
+        showAppNotice('Quotation summary copied to clipboard! Popup was blocked in this frame, so you can paste directly into WhatsApp.', 'info', 'Copied for WhatsApp');
+      }
     } else {
-      navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(text).catch(() => {});
       setCopiedNotification('Quotation summary copied to clipboard! Paste into WhatsApp.');
       setTimeout(() => setCopiedNotification(null), 3500);
     }
@@ -953,7 +1005,7 @@ _For questions or deposit confirmation, please contact Sweds Wood Workshop (+232
   // 1-Click Convert to Live Job
   const handleConvertToLiveJob = () => {
     if (!onCreateJob) {
-      alert('Job creation handler is not available.');
+      showAppNotice('Job creation handler is not available.', 'error', 'Action Unavailable');
       return;
     }
 

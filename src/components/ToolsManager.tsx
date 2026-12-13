@@ -36,6 +36,7 @@ import {
 import { printDocument } from '../utils/printHelper';
 import { getLogoDataUrl } from '../utils/pdfGenerator';
 import { getNextAscendingReference, commitAscendingReference } from '../utils/referenceSequencer';
+import { requestAppConfirm, showAppNotice } from '../utils/appDialog';
 
 interface ToolsManagerProps {
   tools: WorkshopTool[];
@@ -304,7 +305,7 @@ export default function ToolsManager({
   const handleSaveTool = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
-      alert('Please enter the tool name.');
+      showAppNotice('Please enter the tool name.', 'warning', 'Tool Name Required');
       return;
     }
     const qtyTotal = Math.max(1, parseInt(quantityTotal, 10) || 1);
@@ -422,12 +423,12 @@ export default function ToolsManager({
     if (!checkoutTool) return;
     const qty = Math.min(checkoutTool.quantityAvailable, Math.max(1, parseInt(issueQty, 10) || 1));
     if (qty <= 0 || checkoutTool.quantityAvailable <= 0) {
-      alert('No available units of this tool to check out.');
+      showAppNotice('No available units of this tool to check out.', 'warning', 'No Units Available');
       return;
     }
     const emp = employees.find((item) => item.id === issueEmployeeId);
     if (!emp) {
-      alert('Please select the employee receiving the tool.');
+      showAppNotice('Please select the employee receiving the tool.', 'warning', 'Employee Required');
       return;
     }
     const job = jobs.find((j) => j.id === issueJobId);
@@ -708,7 +709,7 @@ export default function ToolsManager({
       doc.save(`SwedsWood_Tools_Register_${new Date().toISOString().split('T')[0]}.pdf`);
     } catch (err) {
       console.error('Error generating Tools PDF:', err);
-      alert('Failed to generate Tools Register PDF.');
+      showAppNotice('Failed to generate Tools Register PDF.', 'error', 'PDF Export Error');
     } finally {
       setIsDownloadingPdf(false);
     }
@@ -1068,8 +1069,14 @@ export default function ToolsManager({
                               {canManage && (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    if (window.confirm(`Delete tool "${tool.name}" (${tool.toolCode})?`)) {
+                                  onClick={async () => {
+                                    const confirmed = await requestAppConfirm({
+                                      title: 'Delete Workshop Tool',
+                                      message: `Delete tool "${tool.name}" (${tool.toolCode})?`,
+                                      confirmLabel: 'Delete Tool',
+                                      destructive: true,
+                                    });
+                                    if (confirmed) {
                                       onDeleteTool(tool.id);
                                     }
                                   }}
@@ -1217,8 +1224,14 @@ export default function ToolsManager({
                           {canManage && (
                             <button
                               type="button"
-                              onClick={() => {
-                                if (window.confirm(`Delete tool "${tool.name}" (${tool.toolCode})?`)) {
+                              onClick={async () => {
+                                const confirmed = await requestAppConfirm({
+                                  title: 'Delete Workshop Tool',
+                                  message: `Delete tool "${tool.name}" (${tool.toolCode})?`,
+                                  confirmLabel: 'Delete Tool',
+                                  destructive: true,
+                                });
+                                if (confirmed) {
                                   onDeleteTool(tool.id);
                                 }
                               }}

@@ -30,6 +30,7 @@ import { Employee } from '../types';
 import { downloadUserManualPdf } from '../utils/userManualPdf';
 import { printDocument } from '../utils/printHelper';
 import PasswordManager from './PasswordManager';
+import { FIRESTORE_QUOTA_UPGRADE_URL, getFirestoreSyncStatus } from '../lib/firestoreService';
 
 interface SettingsManagerProps {
   currentUser: Employee | null;
@@ -385,52 +386,113 @@ export default function SettingsManager({
         <div className="space-y-6">
           
           {/* Database Connection & Online Sync Status */}
-          <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-xs space-y-5">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2 font-black text-slate-900 text-sm uppercase">
-                <Database className="w-4 h-4 text-amber-600" />
-                <span>Database Sync Status</span>
-              </div>
-              <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-black uppercase ${
-                isOnline 
-                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' 
-                  : 'bg-amber-50 text-amber-800 border border-amber-200'
-              }`}>
-                {isOnline ? <Wifi className="w-3 h-3 text-emerald-600" /> : <WifiOff className="w-3 h-3 text-amber-600" />}
-                {isOnline ? 'Online' : 'Offline'}
-              </span>
-            </div>
+          {(() => {
+            const cloudInfo = getFirestoreSyncStatus();
+            const isSyncError = syncStatus === 'error' || cloudInfo.hasError;
+            return (
+              <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-xs space-y-5">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <div className="flex items-center gap-2 font-black text-slate-900 text-sm uppercase">
+                    <Database className="w-4 h-4 text-amber-600" />
+                    <span>Database Sync Status</span>
+                  </div>
+                  <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-black uppercase ${
+                    isSyncError
+                      ? 'bg-red-50 text-red-800 border border-red-200'
+                      : isOnline 
+                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' 
+                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                  }`}>
+                    {isSyncError ? (
+                      <AlertTriangle className="w-3 h-3 text-red-600" />
+                    ) : isOnline ? (
+                      <Wifi className="w-3 h-3 text-emerald-600" />
+                    ) : (
+                      <WifiOff className="w-3 h-3 text-amber-600" />
+                    )}
+                    {isSyncError ? 'Sync Blocked' : isOnline ? 'Online' : 'Offline'}
+                  </span>
+                </div>
 
-            <div className="space-y-3 text-xs">
-              <div className="flex justify-between items-center py-1.5 border-b border-slate-100">
-                <span className="text-slate-500 font-medium">Firestore DB Connection:</span>
-                <span className={`font-bold ${isOnline ? 'text-emerald-700' : 'text-amber-700'}`}>
-                  {isOnline ? 'Connected (Cloud Firestore)' : 'Offline Local Cache'}
-                </span>
-              </div>
+                {isSyncError && (
+                  <div className="p-3 rounded-2xl bg-red-50 border border-red-200 text-[11px] text-red-900 space-y-2">
+                    <p className="font-bold">
+                      {cloudInfo.isQuotaExceeded
+                        ? 'Firestore Daily Write Quota Exceeded'
+                        : 'Cloud Save Error Detected'}
+                    </p>
+                    <p className="text-red-700 leading-relaxed">
+                      {cloudInfo.message || 'Pending changes are saved locally on this computer and cannot sync to other computers until resolved.'}
+                    </p>
+                    {cloudInfo.pendingCount > 0 && (
+                      <p className="font-black text-red-900">
+                        Pending local changes waiting to upload: {cloudInfo.pendingCount}
+                      </p>
+                    )}
+                    {cloudInfo.isQuotaExceeded && (
+                      <a
+                        href={FIRESTORE_QUOTA_UPGRADE_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg font-bold text-[10px] transition"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>Open Firebase Database Quota</span>
+                      </a>
+                    )}
+                  </div>
+                )}
 
-              <div className="flex justify-between items-center py-1.5 border-b border-slate-100">
-                <span className="text-slate-500 font-medium">Last Cloud Sync:</span>
-                <span className="font-mono font-bold text-slate-800">{lastSyncTime || 'N/A'}</span>
-              </div>
+                <div className="space-y-3 text-xs">
+                  <div className="flex justify-between items-center py-1.5 border-b border-slate-100">
+                    <span className="text-slate-500 font-medium">Firestore DB Connection:</span>
+                    <span className={`font-bold ${
+                      isSyncError ? 'text-red-700' : isOnline ? 'text-emerald-700' : 'text-amber-700'
+                    }`}>
+                      {isSyncError
+                        ? (cloudInfo.isQuotaExceeded ? 'Write Quota Exceeded' : 'Cloud Write Error')
+                        : isOnline
+                          ? 'Connected (Cloud Firestore)'
+                          : 'Offline Local Cache'}
+                    </span>
+                  </div>
 
-              <div className="flex justify-between items-center py-1.5">
-                <span className="text-slate-500 font-medium">Sync State:</span>
-                <span className="font-bold uppercase text-slate-800">{syncStatus}</span>
-              </div>
+                  <div className="flex justify-between items-center py-1.5 border-b border-slate-100">
+                    <span className="text-slate-500 font-medium">Last Cloud Sync:</span>
+                    <span className="font-mono font-bold text-slate-800">{lastSyncTime || 'N/A'}</span>
+                  </div>
 
-              {isOnline && (
-                <button
-                  onClick={onPerformSync}
-                  disabled={syncStatus === 'syncing'}
-                  className="w-full mt-2 py-2.5 px-3 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl font-extrabold text-xs flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50"
-                >
-                  <Wifi className={`w-3.5 h-3.5 text-emerald-600 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
-                  <span>{syncStatus === 'syncing' ? 'Syncing with Firestore...' : 'Sync Cloud Database Now'}</span>
-                </button>
-              )}
-            </div>
-          </div>
+                  <div className="flex justify-between items-center py-1.5">
+                    <span className="text-slate-500 font-medium">Sync State:</span>
+                    <span className={`font-bold uppercase ${isSyncError ? 'text-red-700' : 'text-slate-800'}`}>
+                      {syncStatus}
+                    </span>
+                  </div>
+
+                  {isOnline && (
+                    <button
+                      onClick={onPerformSync}
+                      disabled={syncStatus === 'syncing'}
+                      className={`w-full mt-2 py-2.5 px-3 rounded-xl font-extrabold text-xs flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50 ${
+                        isSyncError
+                          ? 'bg-red-600 hover:bg-red-700 text-white'
+                          : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200'
+                      }`}
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+                      <span>
+                        {syncStatus === 'syncing'
+                          ? 'Syncing with Firestore...'
+                          : isSyncError
+                            ? `Retry Uploading Pending Changes (${cloudInfo.pendingCount})`
+                            : 'Sync Cloud Database Now'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Current System Record Summary */}
           <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-xs space-y-4">

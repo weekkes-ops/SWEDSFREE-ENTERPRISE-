@@ -40,6 +40,7 @@ import {
   Employee 
 } from '../types';
 import { printDocument } from '../utils/printHelper';
+import { requestAppConfirm } from '../utils/appDialog';
 
 interface OfficialDocumentsManagerProps {
   documents: OfficialDocument[];
@@ -47,6 +48,7 @@ interface OfficialDocumentsManagerProps {
   jobs: Job[];
   currentUser?: Employee | null;
   initialOpenUploadModal?: boolean;
+  onCloseUploadModal?: () => void;
   onAddDocument: (doc: Omit<OfficialDocument, 'id'>) => void;
   onUpdateDocument?: (doc: OfficialDocument) => void;
   onDeleteDocument?: (id: string) => void;
@@ -76,6 +78,7 @@ export default function OfficialDocumentsManager({
   jobs,
   currentUser,
   initialOpenUploadModal = false,
+  onCloseUploadModal,
   onAddDocument,
   onUpdateDocument,
   onDeleteDocument,
@@ -128,6 +131,7 @@ export default function OfficialDocumentsManager({
     dataUrl: string;
   } | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
 
   // Auto-generate Reference Number suggestion
@@ -158,6 +162,7 @@ export default function OfficialDocumentsManager({
     setNewTagsStr('');
     setSelectedFile(null);
     setUploadError(null);
+    setUploadNotice(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -167,9 +172,59 @@ export default function OfficialDocumentsManager({
     setIsUploadModalOpen(true);
   };
 
+  const closeUploadModal = () => {
+    setIsUploadModalOpen(false);
+    if (onCloseUploadModal) onCloseUploadModal();
+  };
+
+  const formatDataUrlByteSize = (dataUrl: string, fallbackBytes: number): string => {
+    const base64Part = dataUrl.split(',')[1];
+    const approxBytes = base64Part ? Math.round((base64Part.length * 3) / 4) : fallbackBytes;
+    return approxBytes < 1024 * 1024
+      ? `${(approxBytes / 1024).toFixed(1)} KB`
+      : `${(approxBytes / (1024 * 1024)).toFixed(2)} MB`;
+  };
+
+  // Compress raster images (JPEG/PNG/WEBP) so scanned documents stay under Firestore's 1 MB doc limit and sync across computers
+  const compressDocumentImage = (rawDataUrl: string): Promise<string> => {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const MAX_DIM = 1400;
+        let width = img.width || 1000;
+        let height = img.height || 1000;
+        if (width > MAX_DIM || height > MAX_DIM) {
+          if (width >= height) {
+            height = Math.round((height * MAX_DIM) / width);
+            width = MAX_DIM;
+          } else {
+            width = Math.round((width * MAX_DIM) / height);
+            height = MAX_DIM;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawDataUrl);
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        const compressed = canvas.toDataURL('image/jpeg', 0.8);
+        resolve(compressed.length < rawDataUrl.length ? compressed : rawDataUrl);
+      };
+      img.onerror = () => resolve(rawDataUrl);
+      img.src = rawDataUrl;
+    });
+  };
+
   // Process File to Base64 Data URL
   const processFile = (file: File) => {
     setUploadError(null);
+    setUploadNotice(null);
 
     // Limit to 15MB
     if (file.size > 15 * 1024 * 1024) {
@@ -177,18 +232,25 @@ export default function OfficialDocumentsManager({
       return;
     }
 
-    const sizeFormatted = file.size < 1024 * 1024 
-      ? `${(file.size / 1024).toFixed(1)} KB` 
-      : `${(file.size / (1024 * 1024)).toFixed(2)} MB`;
-
     const reader = new FileReader();
-    reader.onload = (e) => {
-      const dataUrl = e.target?.result as string;
+    reader.onload = async (e) => {
+      const rawDataUrl = e.target?.result as string;
+      const isRasterImage = file.type.startsWith('image/') && !file.type.includes('svg');
+      const finalDataUrl = isRasterImage ? await compressDocumentImage(rawDataUrl) : rawDataUrl;
+      const finalType = isRasterImage && finalDataUrl.startsWith('data:image/jpeg') ? 'image/jpeg' : (file.type || 'application/octet-stream');
+      const sizeFormatted = formatDataUrlByteSize(finalDataUrl, file.size);
+
+      if (finalDataUrl.length > 940_000) {
+        setUploadNotice(
+          `This file (${sizeFormatted}) exceeds Firestore's 1 MB cloud document limit. It will save safely on this computer (IndexedDB), while files/PDFs under 700 KB or scanned photos sync across all computers.`
+        );
+      }
+
       setSelectedFile({
         name: file.name,
-        type: file.type || 'application/octet-stream',
+        type: finalType,
         sizeFormatted,
-        dataUrl
+        dataUrl: finalDataUrl
       });
       if (!newTitle) {
         // Strip extension for title suggestion
@@ -289,7 +351,7 @@ export default function OfficialDocumentsManager({
     };
 
     onAddDocument(newDocData);
-    setIsUploadModalOpen(false);
+    closeUploadModal();
     resetUploadForm();
   };
 
@@ -838,8 +900,15 @@ export default function OfficialDocumentsManager({
 
                       {canDelete && onDeleteDocument && (
                         <button
-                          onClick={() => {
-                            if (window.confirm(`Are you sure you want to permanently delete '${doc.title}' (${doc.referenceNumber}) from the official vault?`)) {
+                          type="button"
+                          onClick={async () => {
+                            const confirmed = await requestAppConfirm({
+                              title: 'Delete Official Document',
+                              message: `Are you sure you want to permanently delete '${doc.title}' (${doc.referenceNumber}) from the official vault?`,
+                              confirmLabel: 'Delete Document',
+                              destructive: true,
+                            });
+                            if (confirmed) {
                               onDeleteDocument(doc.id);
                             }
                           }}
@@ -933,10 +1002,17 @@ export default function OfficialDocumentsManager({
                         </button>
                         {canDelete && onDeleteDocument && (
                           <button
-                            onClick={() => {
-                              if (window.confirm(`Delete '${doc.title}'?`)) onDeleteDocument(doc.id);
+                            type="button"
+                            onClick={async () => {
+                              const confirmed = await requestAppConfirm({
+                                title: 'Delete Official Document',
+                                message: `Delete '${doc.title}'?`,
+                                confirmLabel: 'Delete Document',
+                                destructive: true,
+                              });
+                              if (confirmed) onDeleteDocument(doc.id);
                             }}
-                            className="p-1.5 hover:bg-red-50 text-red-600 rounded-lg transition"
+                            className="p-1.5 hover:bg-red-50 text-red-600 rounded-lg transition cursor-pointer"
                             title="Delete"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -973,8 +1049,9 @@ export default function OfficialDocumentsManager({
                 </div>
               </div>
               <button
-                onClick={() => setIsUploadModalOpen(false)}
-                className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-full transition"
+                type="button"
+                onClick={closeUploadModal}
+                className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-full transition cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -987,6 +1064,13 @@ export default function OfficialDocumentsManager({
                 <div className="p-3.5 bg-red-50 border border-red-200 rounded-2xl flex items-center gap-2 text-xs font-bold text-red-800">
                   <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" />
                   <span>{uploadError}</span>
+                </div>
+              )}
+
+              {uploadNotice && (
+                <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-2xl flex items-start gap-2 text-xs font-semibold text-amber-900">
+                  <Info className="w-4 h-4 shrink-0 text-amber-600 mt-0.5" />
+                  <span>{uploadNotice}</span>
                 </div>
               )}
 
@@ -1226,7 +1310,7 @@ export default function OfficialDocumentsManager({
               <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setIsUploadModalOpen(false)}
+                  onClick={closeUploadModal}
                   className="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-2xl text-xs transition cursor-pointer"
                 >
                   Cancel

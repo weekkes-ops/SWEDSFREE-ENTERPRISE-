@@ -25,11 +25,16 @@ import {
   Printer,
   KeyRound,
   Eye,
-  EyeOff
+  EyeOff,
+  Download,
+  FileText
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { jsPDF } from 'jspdf';
 import { printDocument } from '../utils/printHelper';
+import { getLogoDataUrl } from '../utils/pdfGenerator';
 import { getRoleDefaultPassword, isUsingDefaultPassword } from './PasswordManager';
+import { requestAppConfirm, showAppNotice } from '../utils/appDialog';
 
 interface EmployeeManagerProps {
   employees: Employee[];
@@ -80,6 +85,7 @@ export default function EmployeeManager({
   );
   const selectedReq = registrationRequests.find(r => r.id === selectedRequestId);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
 
   // Form states - Register Employee
   const [name, setName] = useState('');
@@ -266,6 +272,522 @@ export default function EmployeeManager({
   const employeeJobs = selectedEmployee ? jobs.filter(j => j.assignedEmployees.includes(selectedEmployee.id)) : [];
   const activeAssignments = employeeJobs.filter(j => j.status !== 'Completed' && j.status !== 'Delivered');
 
+  // Export Employees or Registration Requests to CSV
+  const csvEscape = (value: unknown): string => {
+    const str = value === null || value === undefined ? '' : String(value);
+    if (/[",\r\n]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  };
+
+  const handleExportCsv = () => {
+    const today = new Date().toISOString().split('T')[0];
+
+    if (subTab === 'requests') {
+      const headers = [
+        'Request ID',
+        'Candidate Name',
+        'Requested Role',
+        'Status',
+        'Phone',
+        'Email',
+        'Request Date'
+      ];
+      const rows = registrationRequests.map((req) => [
+        req.id,
+        req.name,
+        req.role,
+        req.status,
+        req.phone,
+        req.email,
+        req.requestDate
+      ]);
+      const csvBody =
+        '\uFEFF' +
+        [headers.map(csvEscape).join(','), ...rows.map((r) => r.map(csvEscape).join(','))].join('\r\n');
+      const blob = new Blob([csvBody], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', `SwedsWood_Employee_Requests_${today}.csv`);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      return;
+    }
+
+    const headers = [
+      'Employee ID',
+      'Staff Name',
+      'Specialist Role',
+      'Status',
+      'Phone',
+      'Email',
+      'Hire Date',
+      'Total Assigned Jobs',
+      'Active Jobs',
+      'Completed Jobs',
+      'Assigned Commissions',
+      'Warning Letters Count',
+      'Latest Warning Date',
+      'Login PIN Status'
+    ];
+
+    const rows = sortedEmployees.map((emp) => {
+      const empJobs = jobs.filter((j) => j.assignedEmployees.includes(emp.id));
+      const activeCount = empJobs.filter((j) => j.status !== 'Completed' && j.status !== 'Delivered').length;
+      const completedCount = empJobs.length - activeCount;
+      const empWarnings = warningLetters.filter((w) => w.employeeId === emp.id);
+      const latestWarnDate = empWarnings.length > 0
+        ? [...empWarnings].sort((a, b) => b.date.localeCompare(a.date))[0].date
+        : '';
+
+      return [
+        emp.id,
+        emp.name,
+        emp.role,
+        emp.status,
+        emp.phone,
+        emp.email,
+        emp.hireDate,
+        empJobs.length,
+        activeCount,
+        completedCount,
+        empJobs.map((j) => `${j.title} (${j.status})`).join('; '),
+        empWarnings.length,
+        latestWarnDate,
+        isUsingDefaultPassword(emp) ? 'Default PIN' : 'Custom Set'
+      ];
+    });
+
+    const csvBody =
+      '\uFEFF' +
+      [headers.map(csvEscape).join(','), ...rows.map((r) => r.map(csvEscape).join(','))].join('\r\n');
+    const blob = new Blob([csvBody], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `SwedsWood_Employees_Registry_${today}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  // Export Workforce Roster & Compliance Register PDF
+  const handleDownloadWorkforcePdf = async () => {
+    setIsDownloadingPdf(true);
+    try {
+      const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      const logoDataUrl = await getLogoDataUrl('/logo.svg');
+      const todayStr = new Date().toISOString().split('T')[0];
+
+      const drawHeader = (isCont = false) => {
+        doc.setDrawColor(203, 213, 225);
+        doc.setLineWidth(0.35);
+        doc.rect(10, 10, 190, 277, 'S');
+        doc.setFillColor(15, 23, 42);
+        doc.rect(10, 10, 190, 25, 'F');
+        if (logoDataUrl) {
+          try {
+            doc.setFillColor(255, 255, 255);
+            doc.roundedRect(13, 12.5, 20, 20, 2, 2, 'F');
+            doc.addImage(logoDataUrl, 'PNG', 14, 13.5, 18, 18);
+          } catch {}
+        }
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(13.5);
+        doc.setTextColor(255, 255, 255);
+        doc.text('SWEDS WOOD ENTERPRISE', 37, 18.5);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.8);
+        doc.setTextColor(203, 213, 225);
+        doc.text('Custom Hardwood Carpentry, Bespoke Furniture & Timber Logistics', 37, 23.5);
+        doc.text('2 Swed Free Avenue, Sussex • Tel: +232 76 442590 • Email: swedswoodinfo@gmail.com', 37, 28);
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9.5);
+        doc.setTextColor(245, 158, 11);
+        doc.text(isCont ? 'WORKFORCE & STAFF REGISTRY (CONT.)' : 'WORKFORCE & STAFF REGISTRY', 195, 18, { align: 'right' });
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(248, 250, 252);
+        doc.text(`Staff Count: ${sortedEmployees.length} • Search: ${searchTerm.trim() || 'All'}`, 195, 23.5, { align: 'right' });
+        doc.text(`Prepared By: ${currentUser?.name || 'System Admin'}`, 195, 28, { align: 'right' });
+      };
+
+      drawHeader(false);
+
+      const activeStaffCount = sortedEmployees.filter((e) => e.status === 'Active').length;
+      const onLeaveCount = sortedEmployees.filter((e) => e.status === 'On Leave').length;
+      const pendingReqCount = registrationRequests.filter((r) => r.status === 'Pending').length;
+
+      const kpiCards = [
+        { label: 'TOTAL STAFF', val: String(sortedEmployees.length) },
+        { label: 'ACTIVE ARTISANS', val: String(activeStaffCount) },
+        { label: 'ON LEAVE / INACTIVE', val: `${onLeaveCount} / ${sortedEmployees.length - activeStaffCount - onLeaveCount}` },
+        { label: 'WARNINGS / REQUESTS', val: `${warningLetters.length} / ${pendingReqCount}` }
+      ];
+      kpiCards.forEach((card, idx) => {
+        const x = 14 + idx * 46;
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(203, 213, 225);
+        doc.roundedRect(x, 40, 44, 14, 1.5, 1.5, 'FD');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6);
+        doc.setTextColor(100, 116, 139);
+        doc.text(card.label, x + 2.5, 44.5);
+        doc.setFontSize(8.5);
+        doc.setTextColor(15, 23, 42);
+        doc.text(card.val, x + 2.5, 50.5);
+      });
+
+      const drawStaffTableHead = (y: number) => {
+        doc.setFillColor(15, 23, 42);
+        doc.rect(14, y, 182, 7, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6.8);
+        doc.setTextColor(255, 255, 255);
+        doc.text('Staff Name', 16, y + 4.7);
+        doc.text('Role', 58, y + 4.7);
+        doc.text('Status', 84, y + 4.7);
+        doc.text('Phone', 105, y + 4.7);
+        doc.text('Email', 134, y + 4.7);
+        doc.text('Hire Date', 171, y + 4.7);
+        doc.text('Jobs', 194, y + 4.7, { align: 'right' });
+        return y + 7;
+      };
+
+      let curY = drawStaffTableHead(58);
+
+      if (sortedEmployees.length === 0) {
+        doc.setFont('helvetica', 'italic');
+        doc.setFontSize(8.5);
+        doc.setTextColor(100, 116, 139);
+        doc.text('No employees match the current filter.', 105, curY + 10, { align: 'center' });
+        curY += 16;
+      } else {
+        sortedEmployees.forEach((emp, idx) => {
+          const nameLines = doc.splitTextToSize(emp.name, 40);
+          const emailLines = doc.splitTextToSize(emp.email || '-', 35);
+          const rowH = Math.max(7.2, Math.max(nameLines.length, emailLines.length) * 3.5 + 3);
+          if (curY + rowH > 264) {
+            doc.addPage();
+            drawHeader(true);
+            curY = drawStaffTableHead(42);
+          }
+          if (idx % 2 === 1) {
+            doc.setFillColor(248, 250, 252);
+            doc.rect(14, curY, 182, rowH, 'F');
+          }
+          const jobCount = jobs.filter((j) => j.assignedEmployees.includes(emp.id)).length;
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(6.8);
+          doc.setTextColor(15, 23, 42);
+          doc.text(nameLines, 16, curY + 4.4);
+
+          doc.setFont('helvetica', 'normal');
+          doc.text(doc.splitTextToSize(emp.role, 24)[0], 58, curY + 4.4);
+
+          doc.setFont('helvetica', 'bold');
+          doc.setTextColor(
+            emp.status === 'Active' ? 5 : emp.status === 'On Leave' ? 180 : 100,
+            emp.status === 'Active' ? 120 : emp.status === 'On Leave' ? 83 : 116,
+            emp.status === 'Active' ? 85 : emp.status === 'On Leave' ? 9 : 139
+          );
+          doc.text(emp.status, 84, curY + 4.4);
+
+          doc.setTextColor(15, 23, 42);
+          doc.setFont('helvetica', 'normal');
+          doc.text(doc.splitTextToSize(emp.phone || '-', 27)[0], 105, curY + 4.4);
+          doc.text(emailLines, 134, curY + 4.4);
+          doc.text(emp.hireDate || '-', 171, curY + 4.4);
+          doc.setFont('helvetica', 'bold');
+          doc.text(String(jobCount), 194, curY + 4.4, { align: 'right' });
+
+          doc.setDrawColor(226, 232, 240);
+          doc.setLineWidth(0.15);
+          doc.line(14, curY + rowH, 196, curY + rowH);
+          curY += rowH;
+        });
+      }
+
+      if (warningLetters.length > 0) {
+        if (curY + 28 > 264) {
+          doc.addPage();
+          drawHeader(true);
+          curY = 42;
+        } else {
+          curY += 8;
+        }
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.5);
+        doc.setTextColor(153, 27, 27);
+        doc.text(`DISCIPLINARY WARNING REGISTER (${warningLetters.length})`, 14, curY);
+        curY += 3;
+
+        const drawWarnHead = (y: number) => {
+          doc.setFillColor(127, 29, 29);
+          doc.rect(14, y, 182, 6.5, 'F');
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(6.5);
+          doc.setTextColor(255, 255, 255);
+          doc.text('Date', 16, y + 4.3);
+          doc.text('Employee', 38, y + 4.3);
+          doc.text('Type / Severity', 72, y + 4.3);
+          doc.text('Reason', 112, y + 4.3);
+          doc.text('Issued By', 168, y + 4.3);
+          return y + 6.5;
+        };
+
+        curY = drawWarnHead(curY);
+        warningLetters.forEach((w, idx) => {
+          const reasonLines = doc.splitTextToSize(w.reason || '-', 54);
+          const rowH = Math.max(7, reasonLines.length * 3.4 + 3);
+          if (curY + rowH > 264) {
+            doc.addPage();
+            drawHeader(true);
+            curY = drawWarnHead(42);
+          }
+          if (idx % 2 === 1) {
+            doc.setFillColor(254, 242, 242);
+            doc.rect(14, curY, 182, rowH, 'F');
+          }
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(6.5);
+          doc.setTextColor(15, 23, 42);
+          doc.text(w.date, 16, curY + 4.2);
+          doc.setFont('helvetica', 'bold');
+          doc.text(doc.splitTextToSize(w.employeeName, 32)[0], 38, curY + 4.2);
+          doc.setFont('helvetica', 'normal');
+          doc.text(doc.splitTextToSize(`${w.type} (${w.severity})`, 38)[0], 72, curY + 4.2);
+          doc.text(reasonLines, 112, curY + 4.2);
+          doc.text(doc.splitTextToSize(w.issuedBy, 26)[0], 168, curY + 4.2);
+          doc.setDrawColor(226, 232, 240);
+          doc.line(14, curY + rowH, 196, curY + rowH);
+          curY += rowH;
+        });
+      }
+
+      const totalPages = doc.getNumberOfPages();
+      const generatedAt = new Date().toLocaleString();
+      for (let p = 1; p <= totalPages; p++) {
+        doc.setPage(p);
+        doc.setDrawColor(148, 163, 184);
+        doc.setLineWidth(0.3);
+        doc.line(14, 274, 196, 274);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6.8);
+        doc.setTextColor(15, 23, 42);
+        doc.text('SWEDS WOOD ENTERPRISE — 2 Swed Free Avenue, Sussex • Email: swedswoodinfo@gmail.com', 14, 278.5);
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(71, 85, 105);
+        doc.text(`Official Workforce & Artisans Registry • Printed ${generatedAt}`, 14, 282.5);
+        doc.text(`Page ${p} of ${totalPages}`, 196, 280.5, { align: 'right' });
+      }
+
+      doc.save(`SwedsWood_Employees_Register_${todayStr}.pdf`);
+    } catch (err) {
+      console.error('Error generating Employees PDF:', err);
+      showAppNotice('Failed to generate Workforce Register PDF.', 'error', 'PDF Export Error');
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
+
+  // Export single selected Employee Dossier PDF
+  const handleExportEmployeeDossierPdf = async (emp: Employee) => {
+    setIsDownloadingPdf(true);
+    try {
+      const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      const logoDataUrl = await getLogoDataUrl('/logo.svg');
+      const todayStr = new Date().toISOString().split('T')[0];
+
+      const drawHeader = (isCont = false) => {
+        doc.setDrawColor(203, 213, 225);
+        doc.setLineWidth(0.35);
+        doc.rect(10, 10, 190, 277, 'S');
+        doc.setFillColor(15, 23, 42);
+        doc.rect(10, 10, 190, 25, 'F');
+        if (logoDataUrl) {
+          try {
+            doc.setFillColor(255, 255, 255);
+            doc.roundedRect(13, 12.5, 20, 20, 2, 2, 'F');
+            doc.addImage(logoDataUrl, 'PNG', 14, 13.5, 18, 18);
+          } catch {}
+        }
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(13.5);
+        doc.setTextColor(255, 255, 255);
+        doc.text('SWEDS WOOD ENTERPRISE', 37, 18.5);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.8);
+        doc.setTextColor(203, 213, 225);
+        doc.text('Custom Hardwood Carpentry, Bespoke Furniture & Timber Logistics', 37, 23.5);
+        doc.text('2 Swed Free Avenue, Sussex • Tel: +232 76 442590 • Email: swedswoodinfo@gmail.com', 37, 28);
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9.5);
+        doc.setTextColor(245, 158, 11);
+        doc.text(isCont ? 'EMPLOYEE PERSONNEL DOSSIER (CONT.)' : 'EMPLOYEE PERSONNEL DOSSIER', 195, 18, { align: 'right' });
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(248, 250, 252);
+        doc.text(`Employee ID: ${emp.id}`, 195, 23.5, { align: 'right' });
+        doc.text(`Prepared By: ${currentUser?.name || 'System Admin'}`, 195, 28, { align: 'right' });
+      };
+
+      drawHeader(false);
+
+      // Profile summary box
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(203, 213, 225);
+      doc.roundedRect(14, 41, 182, 30, 2, 2, 'FD');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(12);
+      doc.setTextColor(15, 23, 42);
+      doc.text(emp.name, 18, 49);
+
+      doc.setFontSize(8);
+      doc.setTextColor(180, 83, 9);
+      doc.text(`${emp.role.toUpperCase()} SPECIALIST • STATUS: ${emp.status.toUpperCase()}`, 18, 54.5);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(51, 65, 85);
+      doc.text(`Phone: ${emp.phone || '-'}`, 18, 61.5);
+      doc.text(`Email: ${emp.email || '-'}`, 85, 61.5);
+      doc.text(`Hire Date: ${emp.hireDate || '-'}`, 18, 66.5);
+      doc.text(`PIN Status: ${isUsingDefaultPassword(emp) ? 'Default PIN' : 'Custom PIN Set'}`, 85, 66.5);
+
+      // Assigned jobs
+      const empJobs = jobs.filter((j) => j.assignedEmployees.includes(emp.id));
+      let curY = 80;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.setTextColor(15, 23, 42);
+      doc.text(`ASSIGNED COMMISSIONS & PROJECTS (${empJobs.length})`, 14, curY);
+      curY += 3;
+
+      doc.setFillColor(15, 23, 42);
+      doc.rect(14, curY, 182, 7, 'F');
+      doc.setFontSize(6.8);
+      doc.setTextColor(255, 255, 255);
+      doc.text('Commission Title', 16, curY + 4.7);
+      doc.text('Customer', 92, curY + 4.7);
+      doc.text('Status', 142, curY + 4.7);
+      doc.text('Due Date', 194, curY + 4.7, { align: 'right' });
+      curY += 7;
+
+      if (empJobs.length === 0) {
+        doc.setFont('helvetica', 'italic');
+        doc.setFontSize(8);
+        doc.setTextColor(100, 116, 139);
+        doc.text('No commissions currently assigned to this employee.', 16, curY + 6);
+        curY += 12;
+      } else {
+        empJobs.forEach((job, idx) => {
+          const titleLines = doc.splitTextToSize(job.title, 72);
+          const rowH = Math.max(7, titleLines.length * 3.5 + 3);
+          if (curY + rowH > 264) {
+            doc.addPage();
+            drawHeader(true);
+            curY = 42;
+          }
+          if (idx % 2 === 1) {
+            doc.setFillColor(248, 250, 252);
+            doc.rect(14, curY, 182, rowH, 'F');
+          }
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(6.8);
+          doc.setTextColor(15, 23, 42);
+          doc.text(titleLines, 16, curY + 4.4);
+          doc.setFont('helvetica', 'normal');
+          doc.text(doc.splitTextToSize(job.customerName || '-', 46)[0], 92, curY + 4.4);
+          doc.text(job.status, 142, curY + 4.4);
+          doc.text(job.dueDate || '-', 194, curY + 4.4, { align: 'right' });
+          doc.setDrawColor(226, 232, 240);
+          doc.line(14, curY + rowH, 196, curY + rowH);
+          curY += rowH;
+        });
+      }
+
+      // Warning letters
+      const empWarnings = warningLetters.filter((w) => w.employeeId === emp.id);
+      if (curY + 24 > 264) {
+        doc.addPage();
+        drawHeader(true);
+        curY = 42;
+      } else {
+        curY += 10;
+      }
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.setTextColor(153, 27, 27);
+      doc.text(`WARNING LETTERS & COMPLIANCE LOG (${empWarnings.length})`, 14, curY);
+      curY += 4;
+
+      if (empWarnings.length === 0) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(5, 120, 85);
+        doc.text('Clean compliance record — no warning letters logged.', 14, curY + 4);
+      } else {
+        empWarnings.forEach((w) => {
+          const reasonLines = doc.splitTextToSize(w.reason || '-', 174);
+          const blockH = reasonLines.length * 3.6 + 10;
+          if (curY + blockH > 264) {
+            doc.addPage();
+            drawHeader(true);
+            curY = 42;
+          }
+          doc.setFillColor(254, 242, 242);
+          doc.setDrawColor(254, 202, 202);
+          doc.roundedRect(14, curY, 182, blockH, 1.5, 1.5, 'FD');
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(7.2);
+          doc.setTextColor(153, 27, 27);
+          doc.text(`${w.type} (${w.severity} Severity)`, 17, curY + 5);
+          doc.setFont('helvetica', 'normal');
+          doc.setTextColor(71, 85, 105);
+          doc.text(`${w.date} • Issued by: ${w.issuedBy}`, 193, curY + 5, { align: 'right' });
+          doc.setTextColor(15, 23, 42);
+          doc.text(reasonLines, 17, curY + 9.5);
+          curY += blockH + 3;
+        });
+      }
+
+      const totalPages = doc.getNumberOfPages();
+      const generatedAt = new Date().toLocaleString();
+      for (let p = 1; p <= totalPages; p++) {
+        doc.setPage(p);
+        doc.setDrawColor(148, 163, 184);
+        doc.line(14, 274, 196, 274);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6.8);
+        doc.setTextColor(15, 23, 42);
+        doc.text('SWEDS WOOD ENTERPRISE — 2 Swed Free Avenue, Sussex • Email: swedswoodinfo@gmail.com', 14, 278.5);
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(71, 85, 105);
+        doc.text(`Employee Personnel Dossier: ${emp.name} • Printed ${generatedAt}`, 14, 282.5);
+        doc.text(`Page ${p} of ${totalPages}`, 196, 280.5, { align: 'right' });
+      }
+
+      const safeName = emp.name.replace(/[^a-zA-Z0-9_-]+/g, '_');
+      doc.save(`SwedsWood_Employee_Dossier_${safeName}_${todayStr}.pdf`);
+    } catch (err) {
+      console.error('Error generating Employee Dossier PDF:', err);
+      showAppNotice('Failed to generate Employee Dossier PDF.', 'error', 'PDF Export Error');
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       
@@ -281,6 +803,27 @@ export default function EmployeeManager({
         </div>
         
         <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="flex items-center gap-1.5 px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
+            title={subTab === 'requests' ? 'Export Pending Requests as CSV' : 'Export Staff Directory as CSV'}
+          >
+            <Download className="w-4 h-4 text-slate-600" />
+            <span>Export CSV</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isDownloadingPdf}
+            onClick={handleDownloadWorkforcePdf}
+            className="flex items-center gap-1.5 px-3.5 py-2.5 bg-wood-50 hover:bg-wood-100 text-wood-900 border border-wood-200 rounded-xl text-xs font-bold transition shadow-xs cursor-pointer disabled:opacity-50"
+            title="Download Workforce & Compliance Register as PDF"
+          >
+            <FileText className="w-4 h-4 text-wood-700" />
+            <span>{isDownloadingPdf ? 'Generating PDF...' : 'Download PDF'}</span>
+          </button>
+
           <button
             type="button"
             onClick={() => printDocument('employees')}
@@ -432,16 +975,23 @@ export default function EmployeeManager({
                           </div>
                           {!isAuditor && onDeleteEmployee && (
                             <button
-                              onClick={(evt) => {
+                              type="button"
+                              onClick={async (evt) => {
                                 evt.stopPropagation();
-                                if (window.confirm(`Are you sure you want to delete worker "${e.name}"?`)) {
+                                const confirmed = await requestAppConfirm({
+                                  title: 'Delete Worker Account',
+                                  message: `Are you sure you want to delete worker "${e.name}"?`,
+                                  confirmLabel: 'Delete Worker',
+                                  destructive: true,
+                                });
+                                if (confirmed) {
                                   onDeleteEmployee(e.id);
                                   if (selectedEmployee?.id === e.id) {
                                     setSelectedEmployee(employees.find(item => item.id !== e.id) || null);
                                   }
                                 }
                               }}
-                              className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition"
+                              className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition cursor-pointer"
                               title="Delete Worker"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -494,16 +1044,23 @@ export default function EmployeeManager({
                         </div>
                         {!isAuditor && onDeleteRegistrationRequest && (
                           <button
-                            onClick={(evt) => {
+                            type="button"
+                            onClick={async (evt) => {
                               evt.stopPropagation();
-                              if (window.confirm(`Delete registration request for "${req.name}"?`)) {
+                              const confirmed = await requestAppConfirm({
+                                title: 'Delete Registration Request',
+                                message: `Delete registration request for "${req.name}"?`,
+                                confirmLabel: 'Delete Request',
+                                destructive: true,
+                              });
+                              if (confirmed) {
                                 onDeleteRegistrationRequest(req.id);
                                 if (selectedRequestId === req.id) {
                                   setSelectedRequestId('');
                                 }
                               }
                             }}
-                            className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition"
+                            className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition cursor-pointer"
                             title="Delete Request"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -540,6 +1097,16 @@ export default function EmployeeManager({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isDownloadingPdf}
+                      onClick={() => handleExportEmployeeDossierPdf(selectedEmployee)}
+                      className="px-2.5 py-1.5 text-xs font-black uppercase text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-xl transition flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      title="Export this employee's dossier as PDF"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Export PDF</span>
+                    </button>
                     {!isAuditor && (
                       <button
                         onClick={() => handleOpenEditModal(selectedEmployee)}
@@ -713,12 +1280,19 @@ export default function EmployeeManager({
                             <span>{warn.date}</span>
                             {!isAuditor && onDeleteWarningLetter && (
                               <button
-                                onClick={() => {
-                                  if (window.confirm(`Delete this warning letter issued on ${warn.date}?`)) {
+                                type="button"
+                                onClick={async () => {
+                                  const confirmed = await requestAppConfirm({
+                                    title: 'Delete Warning Letter',
+                                    message: `Delete this warning letter issued on ${warn.date}?`,
+                                    confirmLabel: 'Delete Letter',
+                                    destructive: true,
+                                  });
+                                  if (confirmed) {
                                     onDeleteWarningLetter(warn.id);
                                   }
                                 }}
-                                className="p-1 text-gray-400 hover:text-red-600 rounded transition"
+                                className="p-1 text-gray-400 hover:text-red-600 rounded transition cursor-pointer"
                                 title="Delete Warning Letter"
                               >
                                 <Trash2 className="w-3 h-3" />
