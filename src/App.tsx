@@ -74,7 +74,13 @@ import {
   FirestoreSyncErrorState,
   getFirestoreSyncStatus
 } from './lib/firestoreService';
-import { auth, signInWithGoogle } from './lib/firebase';
+import {
+  auth,
+  signInWithGoogle,
+  FIREBASE_AUTH_SETTINGS_URL,
+  getGoogleAuthErrorMessage,
+  isUnauthorizedDomainError
+} from './lib/firebase';
 import {
   idbGet,
   saveLocalCollection,
@@ -272,16 +278,25 @@ export default function App() {
     return () => unsub();
   }, []);
 
+  const [authDomainError, setAuthDomainError] = useState<boolean>(false);
+
   const handleGoogleCloudSignIn = async () => {
     try {
+      setAuthDomainError(false);
       setSyncStatus('syncing');
       setSyncBannerMessage('Signing in with Google to connect Cloud Database...');
       await signInWithGoogle();
+      setAuthDomainError(false);
       await performAutoOnlineSync(false);
-    } catch (err: any) {
-      console.error('Google sign-in error:', err);
-      setSyncStatus('error');
-      setSyncBannerMessage(err?.message || 'Google Sign-In was cancelled or failed. Please try again.');
+    } catch (err: unknown) {
+      const unauthorized = isUnauthorizedDomainError(err);
+      setAuthDomainError(unauthorized);
+      const friendlyMsg = getGoogleAuthErrorMessage(err);
+      setSyncStatus('idle');
+      setSyncBannerMessage(friendlyMsg);
+      if (!unauthorized && (err as { code?: string })?.code !== 'auth/popup-closed-by-user') {
+        console.warn('Google sign-in warning:', friendlyMsg);
+      }
     }
   };
 
@@ -1836,15 +1851,28 @@ export default function App() {
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               {cloudSyncInfo.needsAuth ? (
-                <button
-                  type="button"
-                  onClick={() => void handleGoogleCloudSignIn()}
-                  disabled={syncStatus === 'syncing'}
-                  className="px-3.5 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-xl font-black text-[11px] flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
-                >
-                  <LogIn className="w-3.5 h-3.5" />
-                  <span>Sign in with Google</span>
-                </button>
+                <>
+                  {authDomainError && (
+                    <a
+                      href={FIREBASE_AUTH_SETTINGS_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-2 bg-white/15 hover:bg-white/25 text-amber-200 rounded-xl font-black text-[11px] flex items-center gap-1.5 border border-amber-300/30 transition"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Authorize Domain</span>
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleGoogleCloudSignIn()}
+                    disabled={syncStatus === 'syncing'}
+                    className="px-3.5 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-xl font-black text-[11px] flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>Sign in with Google</span>
+                  </button>
+                </>
               ) : (
                 <button
                   type="button"

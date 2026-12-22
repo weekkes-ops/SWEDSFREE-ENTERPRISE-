@@ -29,7 +29,13 @@ import { downloadUserManualPdf } from '../utils/userManualPdf';
 import { printDocument } from '../utils/printHelper';
 import PasswordManager from './PasswordManager';
 import { getFirestoreSyncStatus } from '../lib/firestoreService';
-import { signInWithGoogle, logOut } from '../lib/firebase';
+import {
+  signInWithGoogle,
+  logOut,
+  FIREBASE_AUTH_SETTINGS_URL,
+  getGoogleAuthErrorMessage,
+  isUnauthorizedDomainError
+} from '../lib/firebase';
 
 interface SettingsManagerProps {
   currentUser: Employee | null;
@@ -75,6 +81,20 @@ export default function SettingsManager({
 }: SettingsManagerProps) {
   const isActiveUser = currentUser?.status === 'Active';
   const isAdminOrManager = currentUser?.role === 'Admin' || currentUser?.role === 'Manager';
+  const [authErrorMsg, setAuthErrorMsg] = React.useState<string | null>(null);
+  const [showAuthorizeDomainLink, setShowAuthorizeDomainLink] = React.useState<boolean>(false);
+
+  const handleSettingsGoogleSignIn = async () => {
+    try {
+      setAuthErrorMsg(null);
+      setShowAuthorizeDomainLink(false);
+      await signInWithGoogle();
+    } catch (err: unknown) {
+      const unauthorized = isUnauthorizedDomainError(err);
+      setShowAuthorizeDomainLink(unauthorized);
+      setAuthErrorMsg(getGoogleAuthErrorMessage(err));
+    }
+  };
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto pb-12">
@@ -431,13 +451,31 @@ export default function SettingsManager({
                     <p className="text-amber-800 leading-relaxed">
                       Sign in with your Google account to sync all workshop records with Cloud Database (PostgreSQL).
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => void signInWithGoogle()}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-lg font-black text-[10px] transition cursor-pointer"
-                    >
-                      <span>Sign in with Google</span>
-                    </button>
+                    {authErrorMsg && (
+                      <p className="text-red-700 font-semibold leading-relaxed bg-red-50 border border-red-200 rounded-lg p-2">
+                        {authErrorMsg}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleSettingsGoogleSignIn}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-lg font-black text-[10px] transition cursor-pointer"
+                      >
+                        <span>Sign in with Google</span>
+                      </button>
+                      {showAuthorizeDomainLink && (
+                        <a
+                          href={FIREBASE_AUTH_SETTINGS_URL}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-lg font-bold text-[10px] transition"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>Authorize Domain</span>
+                        </a>
+                      )}
+                    </div>
                   </div>
                 )}
 
