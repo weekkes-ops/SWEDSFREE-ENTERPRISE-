@@ -2,17 +2,14 @@ import React, { useState, useEffect, useRef } from 'react';
 
 import { 
   LayoutDashboard, 
-  Package, 
   UserCheck, 
   Users, 
   Wrench, 
-  DollarSign, 
   FileBarChart, 
   Database, 
   Menu, 
   X,
   Sparkles,
-  Hammer,
   Camera,
   Receipt,
   Wifi,
@@ -29,7 +26,6 @@ import {
   FileCheck,
   UploadCloud,
   Printer,
-  Fuel,
   KeyRound,
   AlertTriangle,
   ExternalLink,
@@ -40,19 +36,15 @@ import { motion, AnimatePresence } from 'motion/react';
 
 // Childs components
 import DashboardOverview from './components/DashboardOverview';
-import InventoryManager from './components/InventoryManager';
 import CustomerManager from './components/CustomerManager';
 import EmployeeManager from './components/EmployeeManager';
 import JobManager from './components/JobManager';
-import FinancialLedger from './components/FinancialLedger';
 import ReportGenerator from './components/ReportGenerator';
 import OfficialDocumentsManager from './components/OfficialDocumentsManager';
 import DailyWorkManager from './components/DailyWorkManager';
 import InvoiceReceiptManager from './components/InvoiceReceiptManager';
 import ProformaInvoiceDesk from './components/ProformaInvoiceDesk';
 import SettingsManager from './components/SettingsManager';
-import FuelRequestManager from './components/FuelRequestManager';
-import ToolsManager from './components/ToolsManager';
 import PasswordManager from './components/PasswordManager';
 import UserManualModal, { CHAPTERS as MANUAL_CHAPTERS } from './components/UserManualModal';
 import LoginScreen from './components/LoginScreen';
@@ -99,27 +91,20 @@ const LIVE_ADMIN_EMPLOYEE: Employee = {
   password: 'admin'
 };
 import { 
-  InventoryItem, 
-  InventoryTransaction, 
   Customer, 
   Employee, 
   Job, 
-  FinancialTransaction, 
   EmployeeStatus, 
   JobStatus, 
   JobMaterial, 
   JobPayment, 
-  FinancialCategory,
   DailyWorkLog,
   RegistrationRequest,
   EmployeeRole,
   WarningLetter,
   SavedInvoice,
   PaymentAuditLogEntry,
-  OfficialDocument,
-  FuelRequest,
-  WorkshopTool,
-  ToolMovementLog
+  OfficialDocument
 } from './types';
 
 export default function App() {
@@ -178,18 +163,14 @@ export default function App() {
   const getTabDisplayName = (tabId: string): string => {
     switch (tabId) {
       case 'dashboard': return 'Workshop Hub';
-      case 'inventory': return 'Inventory';
       case 'customers': return 'Clients/Customers';
       case 'employees': return 'Employees';
       case 'invoices': return 'Invoices & Receipts';
       case 'proforma': return 'PROFORMA INVOICE';
       case 'jobs': return 'Job lists';
       case 'daily-work': return 'Daily Logs';
-      case 'finance': return 'Financial Ledger';
       case 'reports': return 'Audit Reports';
       case 'documents': return 'Official Documents';
-      case 'fuel': return 'Fuel Requests (Diesel & Petrol)';
-      case 'tools': return 'Tools & Equipment';
       case 'passwords': return 'Password Manager';
       case 'settings': return 'Settings';
       default: return tabId;
@@ -421,21 +402,15 @@ export default function App() {
         role: currentUser.role,
         status: currentUser.status
       },
-      inventory,
       customers,
       employees,
       jobs,
-      inventoryTransactions,
-      financialTransactions,
       dailyWorkLogs,
       registrationRequests,
       warningLetters,
       savedInvoices,
       paymentAuditLogs,
-      officialDocuments,
-      fuelRequests,
-      workshopTools,
-      toolLogs
+      officialDocuments
     };
     const jsonStr = JSON.stringify(backupData, null, 2);
     const blob = new Blob([jsonStr], { type: 'application/json' });
@@ -477,20 +452,14 @@ export default function App() {
         safeLocalStorageSet('swedsfree_seed_disabled', 'true');
 
         const collectionsToProcess = [
-          { key: 'inventory', localKey: 'swedsfree_inventory', data: data.inventory, setter: setInventory },
           { key: 'customers', localKey: 'swedsfree_customers', data: data.customers, setter: setCustomers },
           { key: 'employees', localKey: 'swedsfree_employees', data: data.employees, setter: setEmployees },
           { key: 'jobs', localKey: 'swedsfree_jobs', data: data.jobs, setter: setJobs },
-          { key: 'inventoryTransactions', localKey: 'swedsfree_inv_transactions', data: data.inventoryTransactions, setter: setInventoryTransactions },
-          { key: 'financialTransactions', localKey: 'swedsfree_fin_transactions', data: data.financialTransactions, setter: setFinancialTransactions },
           { key: 'dailyWorkLogs', localKey: 'swedsfree_daily_work_logs', data: data.dailyWorkLogs, setter: setDailyWorkLogs },
           { key: 'registrationRequests', localKey: 'swedsfree_registration_requests', data: data.registrationRequests, setter: setRegistrationRequests },
           { key: 'warningLetters', localKey: 'swedsfree_warning_letters', data: data.warningLetters, setter: setWarningLetters },
           { key: 'paymentAuditLogs', localKey: 'swedsfree_payment_audit_logs', data: data.paymentAuditLogs, setter: setPaymentAuditLogs },
           { key: 'officialDocuments', localKey: 'swedsfree_official_documents', data: data.officialDocuments, setter: setOfficialDocuments },
-          { key: 'fuelRequests', localKey: 'swedsfree_fuel_requests', data: data.fuelRequests, setter: setFuelRequests },
-          { key: 'workshopTools', localKey: 'swedsfree_workshop_tools', data: data.workshopTools, setter: setWorkshopTools },
-          { key: 'toolLogs', localKey: 'swedsfree_tool_logs', data: data.toolLogs, setter: setToolLogs },
           { key: 'savedInvoices', localKey: 'swedswood_saved_invoices', data: data.savedInvoices, setter: null },
         ];
 
@@ -583,20 +552,14 @@ export default function App() {
     }
   });
 
-  const [inventory, setInventory] = useState<InventoryItem[]>(() => getStoredData('swedsfree_inventory', []));
   const [customers, setCustomers] = useState<Customer[]>(() => getStoredData('swedsfree_customers', []));
   const [employees, setEmployees] = useState<Employee[]>(() => getStoredData('swedsfree_employees', [LIVE_ADMIN_EMPLOYEE]));
   const [jobs, setJobs] = useState<Job[]>(() => getStoredData('swedsfree_jobs', []));
-  const [inventoryTransactions, setInventoryTransactions] = useState<InventoryTransaction[]>(() => getStoredData('swedsfree_inv_transactions', []));
-  const [financialTransactions, setFinancialTransactions] = useState<FinancialTransaction[]>(() => getStoredData('swedsfree_fin_transactions', []));
   const [dailyWorkLogs, setDailyWorkLogs] = useState<DailyWorkLog[]>(() => getStoredData('swedsfree_daily_work_logs', []));
   const [registrationRequests, setRegistrationRequests] = useState<RegistrationRequest[]>(() => getStoredData('swedsfree_registration_requests', []));
   const [warningLetters, setWarningLetters] = useState<WarningLetter[]>(() => getStoredData('swedsfree_warning_letters', []));
   const [paymentAuditLogs, setPaymentAuditLogs] = useState<PaymentAuditLogEntry[]>(() => getStoredData('swedsfree_payment_audit_logs', []));
   const [officialDocuments, setOfficialDocuments] = useState<OfficialDocument[]>(() => getStoredData('swedsfree_official_documents', []));
-  const [fuelRequests, setFuelRequests] = useState<FuelRequest[]>(() => getStoredData('swedsfree_fuel_requests', []));
-  const [workshopTools, setWorkshopTools] = useState<WorkshopTool[]>(() => getStoredData('swedsfree_workshop_tools', []));
-  const [toolLogs, setToolLogs] = useState<ToolMovementLog[]>(() => getStoredData('swedsfree_tool_logs', []));
 
   // 1-minute inactivity timeout configuration (60,000ms = 1 minute)
   const [inactivityNotice, setInactivityNotice] = useState<string | null>(null);
@@ -638,7 +601,7 @@ export default function App() {
     if (!silent) {
       const confirmed = await requestAppConfirm({
         title: 'Clear All System Data',
-        message: 'CRITICAL GO-LIVE ACTION: Are you sure you want to clear ALL system data (inventory, customers, jobs, financial ledger, transactions, invoices, and daily logs) to start completely fresh for live production? This action cannot be undone.',
+        message: 'CRITICAL GO-LIVE ACTION: Are you sure you want to clear ALL system data (customers, jobs, invoices, documents, employees, and daily logs) to start completely fresh for live production? This action cannot be undone.',
         confirmLabel: 'Clear All Data',
         destructive: true,
       });
@@ -648,20 +611,14 @@ export default function App() {
     safeLocalStorageSet('swedsfree_seed_disabled', 'true');
 
     try {
-      await clearEntireCollection('inventory');
       await clearEntireCollection('customers');
       await clearEntireCollection('jobs');
-      await clearEntireCollection('inventoryTransactions');
-      await clearEntireCollection('financialTransactions');
       await clearEntireCollection('dailyWorkLogs');
       await clearEntireCollection('registrationRequests');
       await clearEntireCollection('warningLetters');
       await clearEntireCollection('officialDocuments');
       await clearEntireCollection('paymentAuditLogs');
       await clearEntireCollection('savedInvoices');
-      await clearEntireCollection('fuelRequests');
-      await clearEntireCollection('workshopTools');
-      await clearEntireCollection('toolLogs');
       await clearEntireCollection('employees');
 
       await saveDocument('employees', LIVE_ADMIN_EMPLOYEE);
@@ -669,39 +626,27 @@ export default function App() {
       console.error('Error during Firestore data purge:', err);
     }
 
-    setInventory([]);
     setCustomers([]);
     setEmployees([LIVE_ADMIN_EMPLOYEE]);
     setJobs([]);
-    setInventoryTransactions([]);
-    setFinancialTransactions([]);
     setDailyWorkLogs([]);
     setRegistrationRequests([]);
     setWarningLetters([]);
     setPaymentAuditLogs([]);
     setOfficialDocuments([]);
-    setFuelRequests([]);
-    setWorkshopTools([]);
-    setToolLogs([]);
     setSavedInvoicesCount(0);
     if (!silent) {
       showAppNotice('All system records were cleared for a fresh start.', 'success', 'System Reset Complete');
     }
 
-    saveLocalCollection('swedsfree_inventory', []);
     saveLocalCollection('swedsfree_customers', []);
     saveLocalCollection('swedsfree_employees', [LIVE_ADMIN_EMPLOYEE]);
     saveLocalCollection('swedsfree_jobs', []);
-    saveLocalCollection('swedsfree_inv_transactions', []);
-    saveLocalCollection('swedsfree_fin_transactions', []);
     saveLocalCollection('swedsfree_daily_work_logs', []);
     saveLocalCollection('swedsfree_registration_requests', []);
     saveLocalCollection('swedsfree_warning_letters', []);
     saveLocalCollection('swedsfree_payment_audit_logs', []);
     saveLocalCollection('swedsfree_official_documents', []);
-    saveLocalCollection('swedsfree_fuel_requests', []);
-    saveLocalCollection('swedsfree_workshop_tools', []);
-    saveLocalCollection('swedsfree_tool_logs', []);
     saveLocalCollection('swedswood_saved_invoices', []);
 
     setActiveTab('dashboard');
@@ -718,28 +663,19 @@ export default function App() {
       setSyncStatus('syncing');
 
       // Query Firestore directly for server documents
-      const inv = await fetchCollectionFromFirestore<InventoryItem>('inventory');
       const cust = await fetchCollectionFromFirestore<Customer>('customers');
       const emp = await fetchCollectionFromFirestore<Employee>('employees');
       const jbs = await fetchCollectionFromFirestore<Job>('jobs');
-      const invTx = await fetchCollectionFromFirestore<InventoryTransaction>('inventoryTransactions');
-      const finTx = await fetchCollectionFromFirestore<FinancialTransaction>('financialTransactions');
       const wLogs = await fetchCollectionFromFirestore<DailyWorkLog>('dailyWorkLogs');
       const reqs = await fetchCollectionFromFirestore<RegistrationRequest>('registrationRequests');
       const warns = await fetchCollectionFromFirestore<WarningLetter>('warningLetters');
       const auditPays = await fetchCollectionFromFirestore<PaymentAuditLogEntry>('paymentAuditLogs');
       const invs = await fetchCollectionFromFirestore<SavedInvoice>('savedInvoices');
       const docs = await fetchCollectionFromFirestore<OfficialDocument>('officialDocuments');
-      const fuels = await fetchCollectionFromFirestore<FuelRequest>('fuelRequests');
-      const tools = await fetchCollectionFromFirestore<WorkshopTool>('workshopTools');
-      const tLogs = await fetchCollectionFromFirestore<ToolMovementLog>('toolLogs');
 
-      const finalInv = inv;
       const finalCust = cust;
       const finalEmp = emp.length > 0 ? emp : [LIVE_ADMIN_EMPLOYEE];
       const finalJobs = jbs;
-      const finalInvTx = invTx;
-      const finalFinTx = finTx;
       const finalWLogs = wLogs;
       const finalReqs = reqs;
       const finalWarns = warns;
@@ -747,36 +683,24 @@ export default function App() {
       const finalInvs = invs;
       const finalDocs = docs;
 
-      setInventory(finalInv);
       setCustomers(finalCust);
       setEmployees(finalEmp);
       setJobs(finalJobs);
-      setInventoryTransactions(finalInvTx);
-      setFinancialTransactions(finalFinTx);
       setDailyWorkLogs(finalWLogs);
       setRegistrationRequests(finalReqs);
       setWarningLetters(finalWarns);
       setPaymentAuditLogs(finalAuditPays);
       setOfficialDocuments(finalDocs);
-      setFuelRequests(fuels);
-      setWorkshopTools(tools);
-      setToolLogs(tLogs);
       setSavedInvoicesCount(finalInvs.length);
 
-      saveLocalCollection('swedsfree_inventory', finalInv);
       saveLocalCollection('swedsfree_customers', finalCust);
       saveLocalCollection('swedsfree_employees', finalEmp);
       saveLocalCollection('swedsfree_jobs', finalJobs);
-      saveLocalCollection('swedsfree_inv_transactions', finalInvTx);
-      saveLocalCollection('swedsfree_fin_transactions', finalFinTx);
       saveLocalCollection('swedsfree_daily_work_logs', finalWLogs);
       saveLocalCollection('swedsfree_registration_requests', finalReqs);
       saveLocalCollection('swedsfree_warning_letters', finalWarns);
       saveLocalCollection('swedsfree_payment_audit_logs', finalAuditPays);
       saveLocalCollection('swedsfree_official_documents', finalDocs);
-      saveLocalCollection('swedsfree_fuel_requests', fuels);
-      saveLocalCollection('swedsfree_workshop_tools', tools);
-      saveLocalCollection('swedsfree_tool_logs', tLogs);
       saveLocalCollection('swedswood_saved_invoices', finalInvs);
 
       setLastSyncTime(new Date().toLocaleTimeString());
@@ -801,20 +725,14 @@ export default function App() {
       setter: React.Dispatch<React.SetStateAction<any[]>>;
       localKey: string;
     }[] = [
-      { collectionName: 'inventory', setter: setInventory, localKey: 'swedsfree_inventory' },
       { collectionName: 'customers', setter: setCustomers, localKey: 'swedsfree_customers' },
       { collectionName: 'employees', setter: setEmployees, localKey: 'swedsfree_employees' },
       { collectionName: 'jobs', setter: setJobs, localKey: 'swedsfree_jobs' },
-      { collectionName: 'inventoryTransactions', setter: setInventoryTransactions, localKey: 'swedsfree_inv_transactions' },
-      { collectionName: 'financialTransactions', setter: setFinancialTransactions, localKey: 'swedsfree_fin_transactions' },
       { collectionName: 'dailyWorkLogs', setter: setDailyWorkLogs, localKey: 'swedsfree_daily_work_logs' },
       { collectionName: 'registrationRequests', setter: setRegistrationRequests, localKey: 'swedsfree_registration_requests' },
       { collectionName: 'warningLetters', setter: setWarningLetters, localKey: 'swedsfree_warning_letters' },
       { collectionName: 'paymentAuditLogs', setter: setPaymentAuditLogs, localKey: 'swedsfree_payment_audit_logs' },
       { collectionName: 'officialDocuments', setter: setOfficialDocuments, localKey: 'swedsfree_official_documents' },
-      { collectionName: 'fuelRequests', setter: setFuelRequests, localKey: 'swedsfree_fuel_requests' },
-      { collectionName: 'workshopTools', setter: setWorkshopTools, localKey: 'swedsfree_workshop_tools' },
-      { collectionName: 'toolLogs', setter: setToolLogs, localKey: 'swedsfree_tool_logs' },
     ];
 
     // Generic helper to subscribe to a collection (pendingOpsReady is already awaited inside)
@@ -910,15 +828,12 @@ export default function App() {
         }
       };
 
-      filterDemo('swedsfree_inventory', setInventory);
       filterDemo('swedsfree_customers', setCustomers);
       filterDemo('swedsfree_jobs', setJobs);
       filterDemo('swedsfree_employees', setEmployees);
-      filterDemo('swedsfree_fin_transactions', setFinancialTransactions);
       filterDemo('swedsfree_daily_work_logs', setDailyWorkLogs);
       filterDemo('swedsfree_warning_letters', setWarningLetters);
       filterDemo('swedsfree_registration_requests', setRegistrationRequests);
-      filterDemo('swedsfree_inv_transactions', setInventoryTransactions);
       filterDemo('swedsfree_payment_audit_logs', setPaymentAuditLogs);
       filterDemo('swedsfree_official_documents', setOfficialDocuments);
     } catch (e) {
@@ -956,27 +871,6 @@ export default function App() {
           const { baseSalary, dailyRate, ...rest } = parsedUser;
           safeLocalStorageSet('swedsfree_current_user', JSON.stringify(rest));
           setCurrentUser(rest as Employee);
-        }
-      }
-
-      // Sanitize any financial ledger records having legacy 'Salary' or 'Employee Wages'
-      const rawFin = localStorage.getItem('swedsfree_fin_transactions');
-      if (rawFin) {
-        const parsedFin = JSON.parse(rawFin);
-        if (Array.isArray(parsedFin)) {
-          let finModified = false;
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const sanitizedFin = parsedFin.map((tx: any) => {
-            if (tx.category === 'Salary' || tx.category === 'Employee Wages') {
-              finModified = true;
-              return { ...tx, category: 'Utilities', description: tx.description ? tx.description.replace(/salary|payroll|wage/gi, 'workshop utilities') : 'Workshop utility expense' };
-            }
-            return tx;
-          });
-          if (finModified) {
-            saveLocalCollection('swedsfree_fin_transactions', sanitizedFin);
-            setFinancialTransactions(sanitizedFin);
-          }
         }
       }
     } catch (err) {
@@ -1056,12 +950,6 @@ export default function App() {
 
   // 2. Sync to IndexedDB + safe localStorage (only after initial IndexedDB hydration completes)
   useEffect(() => {
-    if (hydratedIdbKeysRef.current.has('swedsfree_inventory')) {
-      saveLocalCollection('swedsfree_inventory', inventory);
-    }
-  }, [inventory]);
-
-  useEffect(() => {
     if (hydratedIdbKeysRef.current.has('swedsfree_customers')) {
       saveLocalCollection('swedsfree_customers', customers);
     }
@@ -1078,18 +966,6 @@ export default function App() {
       saveLocalCollection('swedsfree_jobs', jobs);
     }
   }, [jobs]);
-
-  useEffect(() => {
-    if (hydratedIdbKeysRef.current.has('swedsfree_inv_transactions')) {
-      saveLocalCollection('swedsfree_inv_transactions', inventoryTransactions);
-    }
-  }, [inventoryTransactions]);
-
-  useEffect(() => {
-    if (hydratedIdbKeysRef.current.has('swedsfree_fin_transactions')) {
-      saveLocalCollection('swedsfree_fin_transactions', financialTransactions);
-    }
-  }, [financialTransactions]);
 
   useEffect(() => {
     if (hydratedIdbKeysRef.current.has('swedsfree_daily_work_logs')) {
@@ -1121,24 +997,6 @@ export default function App() {
     }
   }, [officialDocuments]);
 
-  useEffect(() => {
-    if (hydratedIdbKeysRef.current.has('swedsfree_fuel_requests')) {
-      saveLocalCollection('swedsfree_fuel_requests', fuelRequests);
-    }
-  }, [fuelRequests]);
-
-  useEffect(() => {
-    if (hydratedIdbKeysRef.current.has('swedsfree_workshop_tools')) {
-      saveLocalCollection('swedsfree_workshop_tools', workshopTools);
-    }
-  }, [workshopTools]);
-
-  useEffect(() => {
-    if (hydratedIdbKeysRef.current.has('swedsfree_tool_logs')) {
-      saveLocalCollection('swedsfree_tool_logs', toolLogs);
-    }
-  }, [toolLogs]);
-
   // PURGE SAMPLE GENERATED DATA ACTION
   const handleResetDatabase = async () => {
     await handleClearAllSystemDataForGoLive(false);
@@ -1147,184 +1005,6 @@ export default function App() {
   // ==========================================
   // OPERATIONAL STATE WORKFLOW MUTATORS
   // ==========================================
-
-  // A. Inventory mutators
-  const handleAddInventoryItem = (
-    item: Omit<InventoryItem, 'id' | 'lastUpdated'>,
-    stockMovements?: { initialStock?: number; stockIn: number; stockOut: number; purpose?: string; date?: string; time?: string }
-  ) => {
-    const now = new Date();
-    const itemId = `inv-${Date.now()}`;
-    const dateStr = stockMovements?.date || now.toISOString().split('T')[0];
-    const timeStr = stockMovements?.time || now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
-    const isoStr = now.toISOString();
-    const operator = currentUser ? `${currentUser.name} (${currentUser.role})` : 'System Admin';
-    const movementPurpose = (stockMovements?.purpose || item.lastMovementPurpose || 'Opening Stock Registration & Initial Entry').trim();
-
-    const newItem: InventoryItem = {
-      ...item,
-      initialStock: stockMovements?.initialStock ?? item.initialStock,
-      id: itemId,
-      lastUpdated: dateStr,
-      lastUpdatedTime: timeStr,
-      lastUpdatedTimestamp: isoStr,
-      lastMovementPurpose: movementPurpose,
-      lastModifiedBy: operator
-    };
-    setInventory(prev => [newItem, ...prev]);
-    saveDocument('inventory', newItem);
-
-    // Log audit trail entries for initial stock & opening stock movements
-    if (stockMovements) {
-      let runningBalance = 0;
-      const baseStock = stockMovements.initialStock ?? item.initialStock ?? 0;
-      if (baseStock > 0) {
-        const initTx: InventoryTransaction = {
-          id: `tx-inv-${Date.now()}-init`,
-          itemId,
-          itemName: newItem.name,
-          category: newItem.category,
-          unit: newItem.unit,
-          type: 'INITIAL',
-          quantity: baseStock,
-          previousBalance: 0,
-          newBalance: baseStock,
-          unitCost: newItem.unitCost,
-          totalValue: baseStock * newItem.unitCost,
-          date: dateStr,
-          time: timeStr,
-          timestamp: isoStr,
-          purpose: movementPurpose || 'Opening Stock Balance Registration',
-          recordedBy: operator
-        };
-        runningBalance = baseStock;
-        setInventoryTransactions(prev => [initTx, ...prev]);
-        saveDocument('inventoryTransactions', initTx);
-      }
-      if (stockMovements.stockIn > 0) {
-        const prevBal = runningBalance;
-        const nextBal = prevBal + stockMovements.stockIn;
-        const inTx: InventoryTransaction = {
-          id: `tx-inv-${Date.now()}-in`,
-          itemId,
-          itemName: newItem.name,
-          category: newItem.category,
-          unit: newItem.unit,
-          type: 'STOCK_IN',
-          quantity: stockMovements.stockIn,
-          previousBalance: prevBal,
-          newBalance: nextBal,
-          unitCost: newItem.unitCost,
-          totalValue: stockMovements.stockIn * newItem.unitCost,
-          date: dateStr,
-          time: timeStr,
-          timestamp: isoStr,
-          purpose: movementPurpose || 'Initial Stock-In / Supplier Delivery',
-          recordedBy: operator
-        };
-        runningBalance = nextBal;
-        setInventoryTransactions(prev => [inTx, ...prev]);
-        saveDocument('inventoryTransactions', inTx);
-      }
-      if (stockMovements.stockOut > 0) {
-        const prevBal = runningBalance;
-        const nextBal = Math.max(0, prevBal - stockMovements.stockOut);
-        const outTx: InventoryTransaction = {
-          id: `tx-inv-${Date.now()}-out`,
-          itemId,
-          itemName: newItem.name,
-          category: newItem.category,
-          unit: newItem.unit,
-          type: 'STOCK_OUT',
-          quantity: stockMovements.stockOut,
-          previousBalance: prevBal,
-          newBalance: nextBal,
-          unitCost: newItem.unitCost,
-          totalValue: stockMovements.stockOut * newItem.unitCost,
-          date: dateStr,
-          time: timeStr,
-          timestamp: isoStr,
-          purpose: movementPurpose ? `${movementPurpose} (Opening Stock-Out)` : 'Initial Stock-Out / Production Issue',
-          recordedBy: operator
-        };
-        setInventoryTransactions(prev => [outTx, ...prev]);
-        saveDocument('inventoryTransactions', outTx);
-      }
-    } else if (newItem.currentStock > 0) {
-      const initialTx: InventoryTransaction = {
-        id: `tx-inv-${Date.now()}`,
-        itemId,
-        itemName: newItem.name,
-        category: newItem.category,
-        unit: newItem.unit,
-        type: 'INITIAL',
-        quantity: newItem.currentStock,
-        previousBalance: 0,
-        newBalance: newItem.currentStock,
-        unitCost: newItem.unitCost,
-        totalValue: newItem.currentStock * newItem.unitCost,
-        date: dateStr,
-        time: timeStr,
-        timestamp: isoStr,
-        purpose: movementPurpose,
-        recordedBy: operator
-      };
-      setInventoryTransactions(prev => [initialTx, ...prev]);
-      saveDocument('inventoryTransactions', initialTx);
-    }
-  };
-
-  const handleLogTransaction = (tx: Omit<InventoryTransaction, 'id' | 'date'> & { date?: string }) => {
-    const now = new Date();
-    const transactionId = `tx-inv-${Date.now()}`;
-    const dateStr = tx.date || now.toISOString().split('T')[0];
-    const timeStr = tx.time || now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
-    const isoStr = tx.timestamp || now.toISOString();
-    const operator = tx.recordedBy || (currentUser ? `${currentUser.name} (${currentUser.role})` : 'System Admin');
-    const purposeStr = (tx.purpose || 'Workshop Stock Movement').trim();
-
-    const targetItem = inventory.find(i => i.id === tx.itemId);
-    const isStockIn = tx.type === 'INWARDS' || tx.type === 'STOCK_IN' || tx.type === 'INITIAL';
-    const isAdjustment = tx.type === 'ADJUSTMENT';
-    const prevBal = tx.previousBalance !== undefined ? tx.previousBalance : (targetItem ? targetItem.currentStock : 0);
-    const computedNewBal = tx.newBalance !== undefined
-      ? tx.newBalance
-      : isAdjustment
-        ? tx.quantity
-        : Math.max(0, prevBal + (isStockIn ? tx.quantity : -tx.quantity));
-
-    const newTx: InventoryTransaction = {
-      ...tx,
-      id: transactionId,
-      category: tx.category || targetItem?.category,
-      unit: tx.unit || targetItem?.unit,
-      previousBalance: prevBal,
-      newBalance: computedNewBal,
-      date: dateStr,
-      time: timeStr,
-      timestamp: isoStr,
-      purpose: purposeStr,
-      recordedBy: operator
-    };
-
-    // 1. Update stock reserves with real-time metadata (patch only changed fields outside state updater)
-    const invPatch = {
-      currentStock: computedNewBal,
-      lastUpdated: dateStr,
-      lastUpdatedTime: timeStr,
-      lastUpdatedTimestamp: isoStr,
-      lastMovementPurpose: purposeStr,
-      lastModifiedBy: operator
-    };
-    setInventory(prev => prev.map(item => (item.id === tx.itemId ? { ...item, ...invPatch } : item)));
-    if (targetItem) {
-      patchDocument('inventory', targetItem.id, invPatch, { ...targetItem, ...invPatch });
-    }
-
-    // 2. Append transaction log (newest first for real-time audit trail visibility)
-    setInventoryTransactions(prev => [newTx, ...prev]);
-    saveDocument('inventoryTransactions', newTx);
-  };
 
   // B. Customer mutators
   const handleAddCustomer = (customer: Omit<Customer, 'id' | 'registrationDate'>) => {
@@ -1385,74 +1065,6 @@ export default function App() {
     }
   };
 
-  // Log Material usage specifically for a woodwork commission
-  const handleLogJobMaterial = (jobId: string, jobMaterial: JobMaterial) => {
-    const now = new Date();
-    const dateStr = jobMaterial.date || now.toISOString().split('T')[0];
-    const timeStr = jobMaterial.time || now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
-    const isoStr = jobMaterial.timestamp || now.toISOString();
-    const operator = jobMaterial.recordedBy || (currentUser ? `${currentUser.name} (${currentUser.role})` : 'System Admin');
-    const targetJob = jobs.find(j => j.id === jobId);
-    const targetItem = inventory.find(i => i.id === jobMaterial.itemId);
-    const prevBal = targetItem ? targetItem.currentStock : 0;
-    const nextBal = Math.max(0, prevBal - jobMaterial.quantity);
-    const purposeStr = (jobMaterial.purpose || `Issued to Workshop Job: ${targetJob?.title || jobId} (Client: ${targetJob?.customerName || 'Workshop'})`).trim();
-    const txId = `tx-inv-job-${Date.now()}`;
-
-    // 1. Subtract from core inventory reserves & stamp real-time audit fields
-    const invPatch = {
-      currentStock: nextBal,
-      lastUpdated: dateStr,
-      lastUpdatedTime: timeStr,
-      lastUpdatedTimestamp: isoStr,
-      lastMovementPurpose: purposeStr,
-      lastModifiedBy: operator
-    };
-    setInventory(prev => prev.map(item => (item.id === jobMaterial.itemId ? { ...item, ...invPatch } : item)));
-    if (targetItem) {
-      patchDocument('inventory', targetItem.id, invPatch, { ...targetItem, ...invPatch });
-    }
-
-    // 2. Append a Stock-Out inventory transaction log with full real-time audit trail
-    const invTx: InventoryTransaction = {
-      id: txId,
-      itemId: jobMaterial.itemId,
-      itemName: jobMaterial.name,
-      category: targetItem?.category,
-      unit: targetItem?.unit,
-      type: 'STOCK_OUT',
-      quantity: jobMaterial.quantity,
-      previousBalance: prevBal,
-      newBalance: nextBal,
-      unitCost: jobMaterial.unitCost,
-      totalValue: jobMaterial.totalCost,
-      date: dateStr,
-      time: timeStr,
-      timestamp: isoStr,
-      purpose: purposeStr,
-      recordedBy: operator,
-      referenceId: jobId
-    };
-    setInventoryTransactions(prev => [invTx, ...prev]);
-    saveDocument('inventoryTransactions', invTx);
-
-    // 3. Append to Job material consumption list with timestamp and purpose
-    const enrichedMaterial: JobMaterial = {
-      ...jobMaterial,
-      date: dateStr,
-      time: timeStr,
-      timestamp: isoStr,
-      purpose: purposeStr,
-      recordedBy: operator
-    };
-    setJobs(prev => prev.map(job => (
-      job.id === jobId ? { ...job, materialsUsed: [...job.materialsUsed, enrichedMaterial] } : job
-    )));
-    if (targetJob) {
-      saveDocument('jobs', { ...targetJob, materialsUsed: [...targetJob.materialsUsed, enrichedMaterial] });
-    }
-  };
-
   // Record Payment received from customer on custom woodwork job
   const handleRecordJobPayment = (jobId: string, payment: Omit<JobPayment, 'id'>) => {
     safeLocalStorageSet('swedsfree_seed_disabled', 'true');
@@ -1474,21 +1086,7 @@ export default function App() {
       saveDocument('jobs', { ...resolvedJob, payments: [...resolvedJob.payments, newPayment] });
     }
 
-    // 2. Add as income receipt in financials list
-    const financialId = `fin-inc-job-${Date.now()}`;
-    const finTx: FinancialTransaction = {
-      id: financialId,
-      type: 'INCOME',
-      category: 'Job Payment',
-      amount: payment.amount,
-      date: payment.date || dateStr,
-      description: `Customer payment cleared (${payment.method}) for Job ID: ${jobId}`,
-      referenceId: jobId
-    };
-    setFinancialTransactions(prev => [...prev, finTx]);
-    saveDocument('financialTransactions', finTx);
-
-    // 3. Log to Payment Audit Trail
+    // 2. Log to Payment Audit Trail
     const auditEntry: PaymentAuditLogEntry = {
       id: `audit-pay-${Date.now()}`,
       jobId: resolvedJob?.id || jobId,
@@ -1505,29 +1103,6 @@ export default function App() {
     };
     setPaymentAuditLogs(prev => [auditEntry, ...prev]);
     saveDocument('paymentAuditLogs', auditEntry);
-  };
-
-  // E. Manual financial ledger mutators
-  const handleAddFinancialTransaction = (transaction: Omit<FinancialTransaction, 'id'>) => {
-    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
-    const newTx: FinancialTransaction = {
-      ...transaction,
-      id: `fin-manual-${Date.now()}`
-    };
-    setFinancialTransactions(prev => [...prev, newTx]);
-    saveDocument('financialTransactions', newTx);
-  };
-
-  const handleUpdateFinancialTransaction = (updatedTx: FinancialTransaction) => {
-    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
-    setFinancialTransactions(prev => prev.map(t => t.id === updatedTx.id ? updatedTx : t));
-    saveDocument('financialTransactions', updatedTx);
-  };
-
-  const handleDeleteFinancialTransaction = (id: string) => {
-    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
-    setFinancialTransactions(prev => prev.filter(t => t.id !== id));
-    deleteDocument('financialTransactions', id);
   };
 
   // F. Daily work upload mutators
@@ -1573,84 +1148,7 @@ export default function App() {
     deleteDocument('officialDocuments', id);
   };
 
-  // Fuel Request handlers
-  const handleAddFuelRequest = (req: FuelRequest) => {
-    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
-    setFuelRequests(prev => [req, ...prev]);
-    saveDocument('fuelRequests', req);
-  };
-
-  const handleUpdateFuelRequest = (updatedReq: FuelRequest) => {
-    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
-    setFuelRequests(prev => prev.map(r => r.id === updatedReq.id ? updatedReq : r));
-    saveDocument('fuelRequests', updatedReq);
-  };
-
-  const handleDeleteFuelRequest = (id: string) => {
-    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
-    setFuelRequests(prev => prev.filter(r => r.id !== id));
-    deleteDocument('fuelRequests', id);
-  };
-
-  const handleRecordFuelExpense = (req: FuelRequest) => {
-    if (!req.totalCost || req.totalCost <= 0) return;
-    const tx: FinancialTransaction = {
-      id: `fin-fuel-${Date.now()}`,
-      type: 'EXPENDITURE',
-      category: req.equipmentOrVehicle.toLowerCase().includes('generator') ? 'Tools and generator' : 'Transportation',
-      amount: req.totalCost,
-      quantity: req.quantityLiters,
-      unitCost: req.unitCost,
-      date: req.requestDate,
-      description: `${req.fuelType} Fuel (${req.quantityLiters}L) — ${req.equipmentOrVehicle} [${req.requestNo}]`,
-      referenceId: req.requestNo
-    };
-    setFinancialTransactions(prev => [tx, ...prev]);
-    saveDocument('financialTransactions', tx);
-  };
-
-  // Workshop Tools handlers
-  const handleAddTool = (tool: WorkshopTool, logEntry: ToolMovementLog) => {
-    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
-    setWorkshopTools(prev => [tool, ...prev]);
-    setToolLogs(prev => [logEntry, ...prev]);
-    saveDocument('workshopTools', tool);
-    saveDocument('toolLogs', logEntry);
-  };
-
-  const handleUpdateTool = (updatedTool: WorkshopTool, logEntry?: ToolMovementLog) => {
-    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
-    setWorkshopTools(prev => prev.map(t => t.id === updatedTool.id ? updatedTool : t));
-    saveDocument('workshopTools', updatedTool);
-    if (logEntry) {
-      setToolLogs(prev => [logEntry, ...prev]);
-      saveDocument('toolLogs', logEntry);
-    }
-  };
-
-  const handleDeleteTool = (id: string) => {
-    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
-    setWorkshopTools(prev => prev.filter(t => t.id !== id));
-    deleteDocument('workshopTools', id);
-  };
-
   // Record Updators
-  const handleUpdateInventoryItem = (updatedItem: InventoryItem) => {
-    setInventory(prev => prev.map(item => item.id === updatedItem.id ? updatedItem : item));
-    saveDocument('inventory', updatedItem);
-  };
-
-  const handleDeleteInventoryItem = (id: string) => {
-    safeLocalStorageSet('swedsfree_seed_disabled', 'true');
-    setInventory(prev => prev.filter(item => item.id !== id));
-    deleteDocument('inventory', id);
-  };
-
-  const handleDeleteInventoryTransaction = (id: string) => {
-    setInventoryTransactions(prev => prev.filter(tx => tx.id !== id));
-    deleteDocument('inventoryTransactions', id);
-  };
-
   const handleDeleteDailyWorkLog = (id: string) => {
     setDailyWorkLogs(prev => prev.filter(log => log.id !== id));
     deleteDocument('dailyWorkLogs', id);
@@ -1664,16 +1162,6 @@ export default function App() {
   const handleDeleteRegistrationRequest = (id: string) => {
     setRegistrationRequests(prev => prev.filter(req => req.id !== id));
     deleteDocument('registrationRequests', id);
-  };
-
-  const handleDeleteJobMaterial = (jobId: string, itemId: string) => {
-    const targetJob = jobs.find(j => j.id === jobId);
-    setJobs(prev => prev.map(job => (
-      job.id === jobId ? { ...job, materialsUsed: job.materialsUsed.filter(mat => mat.itemId !== itemId) } : job
-    )));
-    if (targetJob) {
-      saveDocument('jobs', { ...targetJob, materialsUsed: targetJob.materialsUsed.filter(mat => mat.itemId !== itemId) });
-    }
   };
 
   const handleUpdateJobPayment = (jobId: string, updatedPayment: JobPayment) => {
@@ -1854,9 +1342,6 @@ export default function App() {
     } else if (action === 'register-employee') {
       setActiveTab('employees');
       setQuickActionTrigger('register-employee');
-    } else if (action === 'log-inwards') {
-      setActiveTab('inventory');
-      setQuickActionTrigger('log-inwards');
     } else if (action === 'create-job') {
       setActiveTab('jobs');
       setQuickActionTrigger('create-job');
@@ -1890,18 +1375,14 @@ export default function App() {
         icon: FileCheck, 
         badge: officialDocuments.length > 0 ? `${officialDocuments.length}` : 'Upload' 
       },
-      { id: 'inventory', label: 'Inventory', icon: Package },
       { id: 'customers', label: 'Clients/Customers', icon: UserCheck },
       { id: 'employees', label: 'Employees', icon: Users },
       { id: 'invoices', label: 'Invoices & Receipts', icon: Receipt },
       { id: 'proforma', label: 'PROFORMA INVOICE', icon: FileSpreadsheet, badge: 'Quote' },
       { id: 'jobs', label: 'Job lists', icon: Wrench },
-      { id: 'tools', label: 'Tools', icon: Hammer },
-      { id: 'fuel', label: 'Fuel Requests', icon: Fuel, badge: 'Diesel / Petrol' },
     ] : []),
     { id: 'daily-work', label: 'Daily Logs', icon: Camera },
     ...(showManagementTabs ? [
-      { id: 'finance', label: 'Financial Ledger', icon: DollarSign },
       { id: 'reports', label: 'Audit Reports', icon: FileBarChart },
     ] : []),
     { id: 'passwords', label: 'Password Manager', icon: KeyRound },
@@ -2420,11 +1901,9 @@ export default function App() {
           >
             {activeTab === 'dashboard' && (
               <DashboardOverview
-                inventory={inventory}
                 jobs={jobs}
                 customers={customers}
                 employees={employees}
-                financialTransactions={financialTransactions}
                 setActiveTab={setActiveTab}
                 onOpenQuickAction={handleOpenQuickAction}
                 currentUser={currentUser}
@@ -2432,22 +1911,6 @@ export default function App() {
                 onApproveRequest={handleApproveRequest}
                 onRejectRequest={handleRejectRequest}
                 onTriggerProforma={showManagementTabs ? handleTriggerProforma : undefined}
-              />
-            )}
-
-            {showManagementTabs && activeTab === 'inventory' && (
-              <InventoryManager
-                inventory={inventory}
-                transactions={inventoryTransactions}
-                jobs={jobs}
-                onAddInventoryItem={handleAddInventoryItem}
-                onLogTransaction={handleLogTransaction}
-                onUpdateInventoryItem={handleUpdateInventoryItem}
-                onDeleteInventoryItem={handleDeleteInventoryItem}
-                onDeleteTransaction={handleDeleteInventoryTransaction}
-                showLogModalOnLoad={quickActionTrigger === 'log-inwards'}
-                onCloseLogModal={() => setQuickActionTrigger(null)}
-                currentUser={currentUser}
               />
             )}
 
@@ -2498,15 +1961,12 @@ export default function App() {
                 jobs={jobs}
                 customers={customers}
                 employees={employees}
-                inventory={inventory}
                 onCreateJob={handleCreateJob}
                 onUpdateJob={handleUpdateJob}
                 onDeleteJob={handleDeleteJob}
-                onDeleteJobMaterial={handleDeleteJobMaterial}
                 onUpdateJobPayment={handleUpdateJobPayment}
                 onDeleteJobPayment={handleDeleteJobPayment}
                 onUpdateJobStatus={handleUpdateJobStatus}
-                onLogJobMaterial={handleLogJobMaterial}
                 onRecordJobPayment={handleRecordJobPayment}
                 showCreateModalOnLoad={quickActionTrigger === 'create-job'}
                 onCloseCreateModal={() => setQuickActionTrigger(null)}
@@ -2595,32 +2055,6 @@ export default function App() {
               </div>
             )}
 
-            {showManagementTabs && activeTab === 'tools' && (
-              <ToolsManager
-                tools={workshopTools}
-                toolLogs={toolLogs}
-                employees={employees}
-                jobs={jobs}
-                currentUser={currentUser}
-                onAddTool={handleAddTool}
-                onUpdateTool={handleUpdateTool}
-                onDeleteTool={handleDeleteTool}
-              />
-            )}
-
-            {showManagementTabs && activeTab === 'fuel' && (
-              <FuelRequestManager
-                fuelRequests={fuelRequests}
-                employees={employees}
-                jobs={jobs}
-                currentUser={currentUser}
-                onAddFuelRequest={handleAddFuelRequest}
-                onUpdateFuelRequest={handleUpdateFuelRequest}
-                onDeleteFuelRequest={handleDeleteFuelRequest}
-                onRecordFuelExpense={handleRecordFuelExpense}
-              />
-            )}
-
             {activeTab === 'daily-work' && (
               <DailyWorkManager
                 employees={employees}
@@ -2632,25 +2066,11 @@ export default function App() {
               />
             )}
 
-            {showManagementTabs && activeTab === 'finance' && (
-              <FinancialLedger
-                transactions={financialTransactions}
-                onAddTransaction={handleAddFinancialTransaction}
-                onUpdateTransaction={handleUpdateFinancialTransaction}
-                onDeleteTransaction={handleDeleteFinancialTransaction}
-                currentUser={currentUser}
-                onTriggerReceipt={handleTriggerReceipt}
-              />
-            )}
-
             {showManagementTabs && activeTab === 'reports' && (
               <ReportGenerator
                 employees={employees}
                 customers={customers}
                 jobs={jobs}
-                inventory={inventory}
-                inventoryTransactions={inventoryTransactions}
-                financialTransactions={financialTransactions}
                 currentUser={currentUser}
               />
             )}
@@ -2695,11 +2115,9 @@ export default function App() {
                 onClearData={handleClearAllSystemDataForGoLive}
                 onOpenManual={() => setIsManualModalOpen(true)}
                 recordCounts={{
-                  inventory: inventory.length,
                   customers: customers.length,
                   employees: employees.length,
                   jobs: jobs.length,
-                  financials: financialTransactions.length,
                   dailyLogs: dailyWorkLogs.length,
                   officialDocuments: officialDocuments.length,
                   savedInvoices: savedInvoicesCount
@@ -2716,7 +2134,7 @@ export default function App() {
                       <span>Official System Operating Manual</span>
                     </h2>
                     <p className="text-xs sm:text-sm text-slate-500 mt-1">
-                      Comprehensive 15-chapter operating manual covering architecture, offline dual-storage, woodwork commissions, invoicing, and financial management.
+                      Comprehensive operating manual covering architecture, offline dual-storage, woodwork commissions, invoicing, receipts, and audit reporting.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
@@ -2767,7 +2185,7 @@ export default function App() {
                       Workshop & Invoicing
                     </h3>
                     <p className="text-xs text-slate-600 mt-2">
-                      Complete guides for inventory depletion, multi-stage job quotes, branded invoices, and receipts.
+                      Complete guides for multi-stage job quotes, branded invoices, proforma quotes, and payment receipts.
                     </p>
                   </div>
                   <div 
@@ -2779,7 +2197,7 @@ export default function App() {
                       Backup & Audit Trails
                     </h3>
                     <p className="text-xs text-slate-600 mt-2">
-                      Financial reconciliation, tamper-evident payment audit logs, and complete disaster recovery.
+                      Tamper-evident payment audit logs, cloud synchronization, and complete disaster recovery.
                     </p>
                   </div>
                 </div>

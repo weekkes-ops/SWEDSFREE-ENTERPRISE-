@@ -1,6 +1,5 @@
 import React, { useState, useMemo } from 'react';
 import { 
-  FinancialTransaction, 
   Job, 
   formatCurrency 
 } from '../types';
@@ -33,7 +32,6 @@ import {
 } from 'lucide-react';
 
 interface FiscalIncomeExpenditureSectionProps {
-  financialTransactions: FinancialTransaction[];
   jobs?: Job[];
   fiscalYear?: number;
 }
@@ -52,7 +50,6 @@ interface MonthlyFinancialPoint {
 }
 
 export default function FiscalIncomeExpenditureSection({
-  financialTransactions,
   jobs = [],
   fiscalYear = 2026
 }: FiscalIncomeExpenditureSectionProps) {
@@ -77,14 +74,17 @@ export default function FiscalIncomeExpenditureSection({
     ];
 
     return months.map(m => {
-      // Find actual transactions in this month
-      const monthTx = financialTransactions.filter(t => t.date && t.date.startsWith(m.key));
-      const liveIncome = monthTx
-        .filter(t => t.type === 'INCOME')
-        .reduce((sum, t) => sum + t.amount, 0);
-      const liveExpenditure = monthTx
-        .filter(t => t.type === 'EXPENDITURE')
-        .reduce((sum, t) => sum + t.amount, 0);
+      // Find live job payments & costs in this month
+      const monthPayments = jobs.flatMap(j =>
+        (j.payments || []).filter(p => p.date && p.date.startsWith(m.key))
+      );
+      const monthCostJobs = jobs.filter(j => j.startDate && j.startDate.startsWith(m.key));
+
+      const liveIncome = monthPayments.reduce((sum, p) => sum + p.amount, 0);
+      const liveExpenditure = monthCostJobs.reduce((sum, j) => {
+        const matCost = (j.materialsUsed || []).reduce((ms, mat) => ms + (mat.totalCost || 0), 0);
+        return sum + matCost + (j.laborCost || 0) + (j.otherCosts || 0);
+      }, 0);
 
       // If live records exist, prioritize live records
       const income = (liveIncome > 0 ? liveIncome : m.baseInc);
@@ -102,11 +102,11 @@ export default function FiscalIncomeExpenditureSection({
         netFlow,
         marginPercent,
         isProjected,
-        incomeCount: monthTx.filter(t => t.type === 'INCOME').length,
-        expenseCount: monthTx.filter(t => t.type === 'EXPENDITURE').length
+        incomeCount: monthPayments.length,
+        expenseCount: monthCostJobs.length
       };
     });
-  }, [financialTransactions, fiscalYear]);
+  }, [jobs, fiscalYear]);
 
   // Filter based on Quarter selection
   const filteredData = useMemo(() => {

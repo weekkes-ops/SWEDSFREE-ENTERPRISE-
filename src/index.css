@@ -333,12 +333,9 @@ button.bg-wood-700:hover {
   #proforma-print-area,
   #bulk-print-area,
   #report-print-area,
-  #financial-ledger-print-area,
-  #financial-voucher-print-area,
   #dashboard-print-area,
   #documents-print-area,
   #document-single-print-area,
-  #inventory-print-area,
   #customers-print-area,
   #employees-print-area,
   #invoices-ledger-print-area,
@@ -346,9 +343,6 @@ button.bg-wood-700:hover {
   #daily-work-print-area,
   #settings-print-area,
   #manual-print-area,
-  #fuel-print-area,
-  #fuel-single-print-area,
-  #tools-print-area,
   #passwords-print-area,
   #print-area {
     display: none !important;
@@ -443,35 +437,6 @@ button.bg-wood-700:hover {
     overflow: visible !important;
   }
 
-  /* 6. FINANCIAL LEDGER & VOUCHER MODES */
-  html[data-print-mode="financial-ledger"] #financial-ledger-print-area,
-  html[data-print-mode="financial-ledger"] #financial-ledger-print-area *,
-  body[data-print-mode="financial-ledger"] #financial-ledger-print-area,
-  body[data-print-mode="financial-ledger"] #financial-ledger-print-area * {
-    visibility: visible !important;
-  }
-  html[data-print-mode="financial-ledger"] #financial-ledger-print-area,
-  body[data-print-mode="financial-ledger"] #financial-ledger-print-area {
-    display: block !important;
-    height: auto !important;
-    max-height: none !important;
-    overflow: visible !important;
-  }
-
-  html[data-print-mode="financial-voucher"] #financial-voucher-print-area,
-  html[data-print-mode="financial-voucher"] #financial-voucher-print-area *,
-  body[data-print-mode="financial-voucher"] #financial-voucher-print-area,
-  body[data-print-mode="financial-voucher"] #financial-voucher-print-area * {
-    visibility: visible !important;
-  }
-  html[data-print-mode="financial-voucher"] #financial-voucher-print-area,
-  body[data-print-mode="financial-voucher"] #financial-voucher-print-area {
-    display: block !important;
-    height: auto !important;
-    max-height: none !important;
-    overflow: visible !important;
-  }
-
   /* 7. ALL MAIN MENU MODULE PRINT MODES */
   html[data-print-mode="dashboard"] #dashboard-print-area,
   html[data-print-mode="dashboard"] #dashboard-print-area *,
@@ -509,20 +474,6 @@ button.bg-wood-700:hover {
   }
   html[data-print-mode="document-single"] #document-single-print-area,
   body[data-print-mode="document-single"] #document-single-print-area {
-    display: block !important;
-    height: auto !important;
-    max-height: none !important;
-    overflow: visible !important;
-  }
-
-  html[data-print-mode="inventory"] #inventory-print-area,
-  html[data-print-mode="inventory"] #inventory-print-area *,
-  body[data-print-mode="inventory"] #inventory-print-area,
-  body[data-print-mode="inventory"] #inventory-print-area * {
-    visibility: visible !important;
-  }
-  html[data-print-mode="inventory"] #inventory-print-area,
-  body[data-print-mode="inventory"] #inventory-print-area {
     display: block !important;
     height: auto !important;
     max-height: none !important;
@@ -627,48 +578,6 @@ button.bg-wood-700:hover {
     overflow: visible !important;
   }
 
-  html[data-print-mode="fuel"] #fuel-print-area,
-  html[data-print-mode="fuel"] #fuel-print-area *,
-  body[data-print-mode="fuel"] #fuel-print-area,
-  body[data-print-mode="fuel"] #fuel-print-area * {
-    visibility: visible !important;
-  }
-  html[data-print-mode="fuel"] #fuel-print-area,
-  body[data-print-mode="fuel"] #fuel-print-area {
-    display: block !important;
-    height: auto !important;
-    max-height: none !important;
-    overflow: visible !important;
-  }
-
-  html[data-print-mode="fuel-single"] #fuel-single-print-area,
-  html[data-print-mode="fuel-single"] #fuel-single-print-area *,
-  body[data-print-mode="fuel-single"] #fuel-single-print-area,
-  body[data-print-mode="fuel-single"] #fuel-single-print-area * {
-    visibility: visible !important;
-  }
-  html[data-print-mode="fuel-single"] #fuel-single-print-area,
-  body[data-print-mode="fuel-single"] #fuel-single-print-area {
-    display: block !important;
-    height: auto !important;
-    max-height: none !important;
-    overflow: visible !important;
-  }
-
-  html[data-print-mode="tools"] #tools-print-area,
-  html[data-print-mode="tools"] #tools-print-area *,
-  body[data-print-mode="tools"] #tools-print-area,
-  body[data-print-mode="tools"] #tools-print-area * {
-    visibility: visible !important;
-  }
-  html[data-print-mode="tools"] #tools-print-area,
-  body[data-print-mode="tools"] #tools-print-area {
-    display: block !important;
-    height: auto !important;
-    max-height: none !important;
-    overflow: visible !important;
-  }
-
   html[data-print-mode="passwords"] #passwords-print-area,
   html[data-print-mode="passwords"] #passwords-print-area *,
   body[data-print-mode="passwords"] #passwords-print-area,
@@ -709,8 +618,6 @@ button.bg-wood-700:hover {
   div:has(> #invoice-print-area),
   div:has(> #receipt-print-area),
   div:has(> #document-single-print-area),
-  div:has(> #financial-voucher-print-area),
-  div:has(> #fuel-single-print-area),
   div:has(> #manual-print-area),
   div:has(> #print-area),
   div:has(> #bulk-print-area) {
@@ -742,9 +649,7 @@ button.bg-wood-700:hover {
   html[data-print-mode="customers"] div:has(> #receipt-print-area),
   body[data-print-mode="customers"] div:has(> #receipt-print-area),
   html[data-print-mode="documents"] div:has(> #document-single-print-area),
-  body[data-print-mode="documents"] div:has(> #document-single-print-area),
-  html[data-print-mode="fuel"] div:has(> #fuel-single-print-area),
-  body[data-print-mode="fuel"] div:has(> #fuel-single-print-area) {
+  body[data-print-mode="documents"] div:has(> #document-single-print-area) {
     display: none !important;
     visibility: hidden !important;
     height: 0 !important;
@@ -757,12 +662,9 @@ button.bg-wood-700:hover {
   #proforma-print-area,
   #bulk-print-area,
   #report-print-area,
-  #financial-ledger-print-area,
-  #financial-voucher-print-area,
   #dashboard-print-area,
   #documents-print-area,
   #document-single-print-area,
-  #inventory-print-area,
   #customers-print-area,
   #employees-print-area,
   #invoices-ledger-print-area,
@@ -770,9 +672,6 @@ button.bg-wood-700:hover {
   #daily-work-print-area,
   #settings-print-area,
   #manual-print-area,
-  #fuel-print-area,
-  #fuel-single-print-area,
-  #tools-print-area,
   #passwords-print-area,
   #print-area {
     position: relative !important;
@@ -852,12 +751,9 @@ button.bg-wood-700:hover {
   #proforma-print-area *,
   #bulk-print-area *,
   #report-print-area *,
-  #financial-ledger-print-area *,
-  #financial-voucher-print-area *,
   #dashboard-print-area *,
   #documents-print-area *,
   #document-single-print-area *,
-  #inventory-print-area *,
   #customers-print-area *,
   #employees-print-area *,
   #invoices-ledger-print-area *,
@@ -865,9 +761,6 @@ button.bg-wood-700:hover {
   #daily-work-print-area *,
   #settings-print-area *,
   #manual-print-area *,
-  #fuel-print-area *,
-  #fuel-single-print-area *,
-  #tools-print-area *,
   #passwords-print-area *,
   .sweds-paper-invoice * {
     box-shadow: none !important;
@@ -903,12 +796,9 @@ button.bg-wood-700:hover {
   #proforma-print-area,
   #bulk-print-area,
   #report-print-area,
-  #financial-ledger-print-area,
-  #financial-voucher-print-area,
   #dashboard-print-area,
   #documents-print-area,
   #document-single-print-area,
-  #inventory-print-area,
   #customers-print-area,
   #employees-print-area,
   #invoices-ledger-print-area,
@@ -916,9 +806,6 @@ button.bg-wood-700:hover {
   #daily-work-print-area,
   #settings-print-area,
   #manual-print-area,
-  #fuel-print-area,
-  #fuel-single-print-area,
-  #tools-print-area,
   #passwords-print-area,
   #print-area {
     background-color: #ffffff !important;
@@ -1174,7 +1061,6 @@ button.bg-wood-700:hover {
   #dashboard-print-area,
   #documents-print-area,
   #document-single-print-area,
-  #inventory-print-area,
   #customers-print-area,
   #employees-print-area,
   #invoices-ledger-print-area,
@@ -1182,9 +1068,6 @@ button.bg-wood-700:hover {
   #daily-work-print-area,
   #settings-print-area,
   #manual-print-area,
-  #fuel-print-area,
-  #fuel-single-print-area,
-  #tools-print-area,
   #passwords-print-area,
   #print-area,
   #print-area > div,

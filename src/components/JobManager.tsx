@@ -1,5 +1,5 @@
 import { useState, useEffect, FormEvent } from 'react';
-import { Job, JobItem, JobStatus, Customer, Employee, InventoryItem, JobMaterial, JobPayment, formatCurrency } from '../types';
+import { Job, JobItem, JobStatus, Customer, Employee, JobPayment, formatCurrency } from '../types';
 import { 
   Plus, 
   Search, 
@@ -8,10 +8,8 @@ import {
   DollarSign, 
   User, 
   Users, 
-  Package, 
   CheckCircle2, 
   PlusCircle, 
-  Clock, 
   CheckCircle, 
   ChevronRight, 
   CreditCard,
@@ -35,15 +33,12 @@ interface JobManagerProps {
   jobs: Job[];
   customers: Customer[];
   employees: Employee[];
-  inventory: InventoryItem[];
   onCreateJob: (job: Omit<Job, 'id' | 'materialsUsed' | 'payments'>) => void;
   onUpdateJob?: (updatedJob: Job) => void;
   onDeleteJob?: (jobId: string) => void;
-  onDeleteJobMaterial?: (jobId: string, itemId: string) => void;
   onUpdateJobPayment?: (jobId: string, payment: JobPayment) => void;
   onDeleteJobPayment?: (jobId: string, paymentId: string) => void;
   onUpdateJobStatus: (id: string, status: JobStatus) => void;
-  onLogJobMaterial: (jobId: string, material: JobMaterial) => void;
   onRecordJobPayment: (jobId: string, payment: Omit<JobPayment, 'id'>) => void;
   showCreateModalOnLoad?: boolean;
   onCloseCreateModal?: () => void;
@@ -57,15 +52,12 @@ export default function JobManager({
   jobs,
   customers,
   employees,
-  inventory,
   onCreateJob,
   onUpdateJob,
   onDeleteJob,
-  onDeleteJobMaterial,
   onUpdateJobPayment,
   onDeleteJobPayment,
   onUpdateJobStatus,
-  onLogJobMaterial,
   onRecordJobPayment,
   showCreateModalOnLoad = false,
   onCloseCreateModal,
@@ -79,7 +71,6 @@ export default function JobManager({
   const [statusFilter, setStatusFilter] = useState<JobStatus | 'All'>('All');
   const [selectedJob, setSelectedJob] = useState<Job | null>(jobs[0] || null);
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [showMaterialModal, setShowMaterialModal] = useState(false);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [showEditJobModal, setShowEditJobModal] = useState(false);
 
@@ -107,19 +98,6 @@ export default function JobManager({
   const [editJobQuoteAmount, setEditJobQuoteAmount] = useState(5000);
   const [editJobItems, setEditJobItems] = useState<JobItem[]>([]);
 
-  // Form states - Log Material (with Date, Real-Time of Entry & Movement Purpose)
-  const [materialItemId, setMaterialItemId] = useState(inventory[0]?.id || '');
-  const [materialQty, setMaterialQty] = useState(10);
-  const [materialDate, setMaterialDate] = useState(() => new Date().toISOString().split('T')[0]);
-  const [materialPurpose, setMaterialPurpose] = useState('');
-  const [liveClock, setLiveClock] = useState<Date>(() => new Date());
-
-  useEffect(() => {
-    const timer = setInterval(() => setLiveClock(new Date()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  const liveTimeStr = liveClock.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
   const operatorLabel = currentUser ? `${currentUser.name} (${currentUser.role})` : 'System Admin';
 
   // Form states - Record Payment
@@ -316,40 +294,6 @@ export default function JobManager({
     if (onCloseCreateModal) onCloseCreateModal();
   };
 
-  const handleLogMaterialSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    if (!selectedJob || !materialItemId || !materialPurpose.trim()) return;
-
-    const item = inventory.find(i => i.id === materialItemId);
-    if (!item) return;
-
-    if (item.currentStock < materialQty) {
-      showAppNotice(`Insufficient Inventory! Only ${item.currentStock} ${item.unit} available for ${item.name}.`, 'warning', 'Insufficient Inventory');
-      return;
-    }
-
-    const now = new Date();
-    const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
-
-    onLogJobMaterial(selectedJob.id, {
-      itemId: materialItemId,
-      name: item.name,
-      quantity: materialQty,
-      unitCost: item.unitCost,
-      totalCost: materialQty * item.unitCost,
-      date: materialDate || now.toISOString().split('T')[0],
-      time: timeStr,
-      timestamp: now.toISOString(),
-      purpose: materialPurpose.trim(),
-      recordedBy: operatorLabel
-    });
-
-    setShowMaterialModal(false);
-    // Refresh selectedJob context manually to reflect the added material
-    const updatedJob = jobs.find(j => j.id === selectedJob.id);
-    if (updatedJob) setSelectedJob(updatedJob);
-  };
-
   const handleRecordPaymentSubmit = (e: FormEvent, shouldTriggerReceipt: boolean = false) => {
     e.preventDefault();
     if (!selectedJob) return;
@@ -463,7 +407,7 @@ export default function JobManager({
             Commissions & Job Lists
           </h1>
           <p className="text-sm text-gray-500 mt-1">
-            Initiate commissions, allocate artisan hours, update completion pipelines, and log materials consumed.
+            Initiate commissions, allocate artisan hours, update completion pipelines, and track payments.
           </p>
         </div>
         
@@ -861,115 +805,6 @@ export default function JobManager({
                 </div>
               </div>
 
-              {/* Consumer Materials Card - Live subtraction & real-time audit tracking */}
-              <div className="bg-white p-5 rounded-2xl border border-wood-100 shadow-xs space-y-4">
-                <div className="flex items-center justify-between flex-wrap gap-2">
-                  <div>
-                    <h3 className="font-display font-bold text-gray-900 flex items-center gap-1.5">
-                      <Package className="w-4 h-4 text-wood-600" />
-                      Consumed Wood, Hardware &amp; Finishes (Real-Time Stock-Out Audit)
-                    </h3>
-                    <p className="text-[11px] text-gray-500 mt-0.5">
-                      Every stock movement logged here records date, real-time of entry, operator, and movement purpose in the Inventory Audit Trail.
-                    </p>
-                  </div>
-                  {!isAuditor && (
-                    <button
-                      onClick={() => {
-                        setMaterialDate(new Date().toISOString().split('T')[0]);
-                        setMaterialPurpose(`Issued to Workshop Job: ${activeSelectedJob.title} (${activeSelectedJob.customerName})`);
-                        setShowMaterialModal(true);
-                      }}
-                      className="flex items-center gap-1 text-[10px] font-bold text-wood-700 bg-wood-50 px-2.5 py-1.5 rounded-lg border border-wood-200 hover:bg-wood-100 transition cursor-pointer"
-                    >
-                      <PlusCircle className="w-3.5 h-3.5" />
-                      <span>Log material used</span>
-                    </button>
-                  )}
-                </div>
-
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="bg-gray-50 text-gray-400 font-bold uppercase text-[10px] border-b border-gray-100">
-                        <th className="py-2.5 px-3">Date &amp; Real-Time</th>
-                        <th className="py-2.5 px-3">Raw Material</th>
-                        <th className="py-2.5 px-3">Description / Purpose of Stock Movement</th>
-                        <th className="py-2.5 px-3 text-right">Qty Consumed</th>
-                        <th className="py-2.5 px-3 text-right">Unit Cost</th>
-                        <th className="py-2.5 px-3 text-right">Total Cost</th>
-                        {!isAuditor && onDeleteJobMaterial && <th className="py-2.5 px-3 text-center">Action</th>}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-50 text-gray-600">
-                      {activeSelectedJob.materialsUsed.length === 0 ? (
-                        <tr>
-                          <td colSpan={7} className="text-center py-6 text-gray-400 font-medium">
-                            No wood, hardware, or polish sheets logged to this commission yet.
-                          </td>
-                        </tr>
-                      ) : (
-                        activeSelectedJob.materialsUsed.map((mat, i) => (
-                          <tr key={`${mat.itemId}-${i}`}>
-                            <td className="py-2 px-3 font-mono text-[11px] whitespace-nowrap">
-                              <div className="font-bold text-gray-800">{mat.date || activeSelectedJob.startDate}</div>
-                              <div className="text-[10px] text-emerald-700 font-semibold">{mat.time || 'Real-Time Logged'}</div>
-                            </td>
-                            <td className="py-2 px-3">
-                              <div className="font-bold text-gray-800">{mat.name}</div>
-                              {mat.recordedBy && (
-                                <div className="text-[10px] text-gray-400">By: {mat.recordedBy}</div>
-                              )}
-                            </td>
-                            <td className="py-2 px-3 text-xs text-gray-700 max-w-[220px]">
-                              {mat.purpose || `Allocated to Job: ${activeSelectedJob.title}`}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono font-semibold">{mat.quantity}</td>
-                            <td className="py-2 px-3 text-right font-mono">{formatCurrency(mat.unitCost)}</td>
-                            <td className="py-2 px-3 text-right font-mono font-bold text-gray-800">
-                              {formatCurrency(mat.totalCost)}
-                            </td>
-                            {!isAuditor && onDeleteJobMaterial && (
-                              <td className="py-2 px-3 text-center">
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    const confirmed = await requestAppConfirm({
-                                      title: 'Delete Material Log',
-                                      message: `Delete material log for "${mat.name}"?`,
-                                      confirmLabel: 'Delete Log',
-                                      destructive: true,
-                                    });
-                                    if (confirmed) {
-                                      onDeleteJobMaterial(activeSelectedJob.id, mat.itemId);
-                                    }
-                                  }}
-                                  className="p-1 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded transition cursor-pointer"
-                                  title="Delete Material Log"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </td>
-                            )}
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                    {activeSelectedJob.materialsUsed.length > 0 && (
-                      <tfoot>
-                        <tr className="bg-wood-50/50 font-bold border-t border-gray-100 text-gray-800">
-                          <td colSpan={5} className="py-2.5 px-3 uppercase text-[10px]">Accumulated Materials Expense:</td>
-                          <td className="py-2.5 px-3 text-right font-mono text-sm">
-                            {formatCurrency(activeSelectedJob.materialsUsed.reduce((sum, m) => sum + m.totalCost, 0))}
-                          </td>
-                          {!isAuditor && onDeleteJobMaterial && <td></td>}
-                        </tr>
-                      </tfoot>
-                    )}
-                  </table>
-                </div>
-              </div>
-
               {/* Payments History Ledger Card */}
               <div className="bg-white p-5 rounded-2xl border border-wood-100 shadow-xs space-y-3">
                 <h3 className="font-display font-bold text-gray-900 flex items-center gap-1.5">
@@ -1246,113 +1081,6 @@ export default function JobManager({
         )}
       </AnimatePresence>
 
-      {/* MODAL 2: Log Consumed Raw Material to Active Job */}
-      <AnimatePresence>
-        {showMaterialModal && activeSelectedJob && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-            <motion.div 
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white rounded-2xl border border-wood-100 shadow-xl w-full max-w-md overflow-hidden"
-            >
-              <div className="bg-wood-950 p-5 text-white flex items-center justify-between">
-                <div>
-                  <h3 className="font-display font-bold text-lg">Log Consumed Materials (Stock-Out)</h3>
-                  <p className="text-xs text-wood-200 font-mono">
-                    Real-Time Entry: {materialDate} &bull; {liveTimeStr} &bull; By {operatorLabel}
-                  </p>
-                </div>
-                <button 
-                  onClick={() => setShowMaterialModal(false)}
-                  className="text-wood-300 hover:text-white font-bold cursor-pointer"
-                >
-                  &times;
-                </button>
-              </div>
-
-              <form onSubmit={handleLogMaterialSubmit} className="p-6 space-y-4">
-                <div className="grid grid-cols-2 gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200">
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-bold text-slate-600 uppercase block">Movement Date *</label>
-                    <input
-                      type="date"
-                      required
-                      value={materialDate}
-                      onChange={(e) => setMaterialDate(e.target.value)}
-                      className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono font-bold text-slate-900 outline-hidden"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-bold text-slate-600 uppercase block">Real-Time of Entry</label>
-                    <div className="px-2.5 py-1.5 bg-white border border-emerald-300 rounded-lg text-xs font-mono font-bold text-emerald-800 flex items-center gap-1.5">
-                      <Clock className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      <span>{liveTimeStr}</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-gray-500 uppercase">Select Material *</label>
-                  <select
-                    value={materialItemId}
-                    onChange={(e) => setMaterialItemId(e.target.value)}
-                    className="w-full px-4 py-2 border border-gray-200 rounded-xl focus:border-wood-300 outline-hidden text-sm font-semibold text-gray-700 bg-white"
-                  >
-                    {inventory.map(i => (
-                      <option key={i.id} value={i.id}>
-                        {i.name} (In stock: {i.currentStock} {i.unit})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-gray-500 uppercase">Quantity Consumed *</label>
-                  <input
-                    type="number"
-                    required
-                    min={1}
-                    value={materialQty}
-                    onChange={(e) => setMaterialQty(Number(e.target.value))}
-                    className="w-full px-4 py-2 border border-gray-200 rounded-xl focus:border-wood-300 outline-hidden text-sm font-semibold text-gray-700 font-mono"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-gray-700 uppercase">
-                    Description / Purpose of Stock Movement *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Describe purpose of stock movement (e.g., Framing & tabletop joinery)"
-                    value={materialPurpose}
-                    onChange={(e) => setMaterialPurpose(e.target.value)}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-xl focus:border-wood-400 outline-hidden text-xs font-medium text-gray-800"
-                  />
-                </div>
-
-                <div className="flex gap-2 pt-2">
-                  <button 
-                    type="button" 
-                    onClick={() => setShowMaterialModal(false)}
-                    className="flex-1 py-2.5 rounded-xl border border-gray-200 text-gray-500 hover:bg-gray-50 text-sm font-bold transition cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button 
-                    type="submit" 
-                    className="flex-1 py-2.5 rounded-xl bg-wood-600 hover:bg-wood-700 text-white text-sm font-bold transition shadow-xs cursor-pointer"
-                  >
-                    Deduct &amp; Log Audit
-                  </button>
-                </div>
-              </form>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
 
       {/* MODAL 3: Receive Customer payment */}
       <AnimatePresence>
@@ -1909,33 +1637,7 @@ export default function JobManager({
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <h4 className="text-[11px] font-black uppercase mb-1">Materials Consumed ({activeSelectedJob.materialsUsed.length})</h4>
-                <table className="w-full text-left border-collapse text-[10px]">
-                  <thead>
-                    <tr className="border-y border-slate-300 bg-slate-50">
-                      <th className="py-1 px-2">Material</th>
-                      <th className="py-1 px-2 text-right">Qty</th>
-                      <th className="py-1 px-2 text-right">Total Cost</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {activeSelectedJob.materialsUsed.length === 0 ? (
-                      <tr><td colSpan={3} className="py-2 px-2 text-slate-500">No materials allocated yet.</td></tr>
-                    ) : (
-                      activeSelectedJob.materialsUsed.map((m, idx) => (
-                        <tr key={m.itemId + idx} className="border-b border-slate-200">
-                          <td className="py-1 px-2">{m.name}</td>
-                          <td className="py-1 px-2 text-right font-mono">{m.quantity}</td>
-                          <td className="py-1 px-2 text-right font-mono">{formatCurrency(m.totalCost, 0)}</td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
+            <div>
               <div>
                 <h4 className="text-[11px] font-black uppercase mb-1">Cleared Payments ({activeSelectedJob.payments.length})</h4>
                 <table className="w-full text-left border-collapse text-[10px]">

@@ -283,12 +283,11 @@ export function generateUserManualPDFDoc(): jsPDF {
   doc.setFontSize(8.8);
   doc.setTextColor(...slate700);
   const introText = 
-    'This manual serves as the authoritative operational guide for the Swedswood Carpentry and Timber ' +
-    'Logistics Management System. It delivers end-to-end guidance on navigating workshop workflows, managing raw ' +
-    'timber inventory and consumable hardware, registering institutional, company, and private clients, tracking ' +
-    'bespoke furniture commissions, generating legally compliant branded invoices and payment receipts, enforcing ' +
-    'installment payment settlement rules, conducting financial audits, managing employee payroll in Sierra Leone Leones (Le), ' +
-    'and executing offline backups with Zero Data Loss protection.';
+    'This manual serves as the authoritative operational guide for the Swedswood Carpentry and Workshop ' +
+    'Management System. It delivers end-to-end guidance on navigating workshop workflows, registering ' +
+    'institutional, company, and private clients, tracking bespoke furniture commissions, generating legally ' +
+    'compliant branded invoices, proforma invoices, and payment receipts, enforcing installment payment settlement ' +
+    'rules, managing employee profiles and roles, and executing offline backups with Zero Data Loss protection.';
   
   const introLines = doc.splitTextToSize(introText, contentWidth);
   introLines.forEach((l: string) => {
@@ -306,8 +305,8 @@ export function generateUserManualPDFDoc(): jsPDF {
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(203, 213, 225);
-  doc.text('The system operates a high-reliability dual-engine: all client dossiers, job records, inventory logs, and', margin + 6, y + 14);
-  doc.text('financial transactions persist immediately to local device cache and sync live with Google Cloud Firestore.', margin + 6, y + 19);
+  doc.text('The system operates a high-reliability dual-engine: all client dossiers, job records, invoices, and', margin + 6, y + 14);
+  doc.text('daily workshop logs persist immediately to local device cache and sync live with Google Cloud Firestore.', margin + 6, y + 19);
 
   // ==========================================
   // PAGE 2: TABLE OF CONTENTS
@@ -328,17 +327,15 @@ export function generateUserManualPDFDoc(): jsPDF {
   const tocItems = [
     { num: '01', title: 'System Overview & Dual Storage Architecture', desc: 'Core purpose, architecture, offline resilience, and browser storage' },
     { num: '02', title: 'User Roles & Access Control (RBAC)', desc: 'Admin, Manager, Auditor, Staff roles and permission matrix' },
-    { num: '03', title: 'Workshop Hub (Dashboard Overview)', desc: 'Executive KPI metrics, inventory warnings, and rapid action shortcuts' },
-    { num: '04', title: 'Inventory & Timber Logistics Management', desc: 'Raw wood species, hardware, unit costs in Le, minimum alerts & reorders' },
-    { num: '05', title: 'Customer & Client Relationship Management', desc: 'Company / Institution / Private tiers, contact dossiers, and debt balance tracking' },
-    { num: '06', title: 'Commission & Job Order Management', desc: 'Project specs, custom quote pricing, stages, material allocation & staff assignments' },
-    { num: '07', title: 'Invoices, Receipts & Installment Clearance', desc: 'Branded invoice generation, multi-item line quotes, installment records & audit trail' },
-    { num: '08', title: 'Daily Workshop & Site Activity Logs', desc: 'Photographic progress records, bench assembly logs, and site installation diaries' },
-    { num: '09', title: 'Financial Accounting & Cash Flow Ledgers', desc: '6 Inwards and 7 Outwards categories, expense vouchers, cash flow analysis in Le' },
-    { num: '10', title: 'Human Resources, Attendance & Staff Management', desc: 'Artisan roster, specialist assignments, role tracking, and compliance warning records' },
-    { num: '11', title: 'Audit Reports & Monthly Trends Analytics', desc: 'Printable executive audit dossiers and interactive Recharts monthly trajectory' },
-    { num: '12', title: 'Settings, Data Backups & Zero Data Loss Protocol', desc: 'JSON offline backup creation, data restoration, cloud sync and disaster recovery' },
-    { num: '13', title: 'Frequently Asked Questions & Troubleshooting', desc: 'Network dropouts, balance updates, currency formatting, and technical support' }
+    { num: '03', title: 'Workshop Hub (Dashboard Overview)', desc: 'Executive KPI metrics, registered client overview, and rapid action shortcuts' },
+    { num: '04', title: 'Customer & Client Relationship Management', desc: 'Company / Institution / Private tiers, contact dossiers, and debt balance tracking' },
+    { num: '05', title: 'Commission & Job Order Management', desc: 'Project specs, custom quote pricing, stages & staff assignments' },
+    { num: '06', title: 'Invoices, Receipts & Installment Clearance', desc: 'Branded invoice generation, multi-item line quotes, installment records & audit trail' },
+    { num: '07', title: 'Daily Workshop & Site Activity Logs', desc: 'Photographic progress records, bench assembly logs, and site installation diaries' },
+    { num: '08', title: 'Human Resources, Attendance & Staff Management', desc: 'Artisan roster, specialist assignments, role tracking, and compliance warning records' },
+    { num: '09', title: 'Audit Reports & Monthly Trends Analytics', desc: 'Printable executive audit dossiers and interactive Recharts monthly trajectory' },
+    { num: '10', title: 'Settings, Data Backups & Zero Data Loss Protocol', desc: 'JSON offline backup creation, data restoration, cloud sync and disaster recovery' },
+    { num: '11', title: 'Frequently Asked Questions & Troubleshooting', desc: 'Network dropouts, balance updates, currency formatting, and technical support' }
   ];
 
   tocItems.forEach((item, index) => {
@@ -394,7 +391,7 @@ export function generateUserManualPDFDoc(): jsPDF {
 
   addBullet(
     'Tier 1: Browser Local Storage Cache',
-    'Every user keystroke, job creation, financial transaction, and material entry is instantaneously written ' +
+    'Every user keystroke, job creation, client update, and invoice entry is instantaneously written ' +
     'to the local device storage cache. If connectivity is interrupted, no unsaved changes are lost, and ' +
     'full operational access continues smoothly.'
   );
@@ -436,21 +433,19 @@ export function generateUserManualPDFDoc(): jsPDF {
   );
 
   addBullet('Administrator (Admin)', 'Full supreme administrative authority. Manages system settings, data backup/restore, employee role assignments, database fresh start, and all workshop modules.');
-  addBullet('Operations Manager', 'Supervises workshop commissions, inventory intake, client registration, quote and invoice dispatch, installment clearances, and daily workforce assignments.');
-  addBullet('Financial Auditor', 'Specialized read-only oversight role. Has access to all financial ledgers, invoice archives, payment receipts, and the immutable Payment Audit Log, with destructive actions blocked.');
-  addBullet('Workshop Artisan / Staff', 'Operational ground role. Restricted to logging daily work photos, viewing assigned commissions, and recording timber/material usages.');
+  addBullet('Operations Manager', 'Supervises workshop commissions, client registration, quote and invoice dispatch, installment clearances, and daily workforce assignments.');
+  addBullet('Financial Auditor', 'Specialized read-only oversight role. Has access to invoice archives, payment receipts, audit reports, and the immutable Payment Audit Log, with destructive actions blocked.');
+  addBullet('Workshop Artisan / Staff', 'Operational ground role. Restricted to logging daily work photos and viewing assigned commissions.');
 
   addSectionHeading('2.2 RBAC Permission Matrix');
   addTable(
     ['Function / Module', 'Admin', 'Manager', 'Auditor', 'Artisan/Staff'],
     [
       ['Workshop Hub Dashboard', 'Full Access', 'Full Access', 'Read-Only', 'Restricted'],
-      ['Raw Timber & Inventory', 'Full Access', 'Full Access', 'Read-Only', 'Log Usage Only'],
       ['Customer Directory', 'Full Access', 'Full Access', 'Read-Only', 'No Access'],
       ['Jobs & Commissions', 'Full Access', 'Full Access', 'Read-Only', 'Assigned Only'],
       ['Invoicing & Receipts', 'Full Access', 'Full Access', 'Read-Only', 'No Access'],
       ['Payment Audit Trail', 'Full Access', 'Full Access', 'Audit View', 'No Access'],
-      ['Financial Cash Ledger', 'Full Access', 'Full Access', 'Audit View', 'No Access'],
       ['Employee Roster & Staff Registry', 'Full Access', 'Full Access', 'Read-Only', 'No Access'],
       ['Audit Reports & Trends', 'Full Access', 'Full Access', 'Full Access', 'No Access'],
       ['Backup & Restore (Settings)', 'Full Access', 'Full Access', 'No Access', 'No Access'],
@@ -482,17 +477,16 @@ export function generateUserManualPDFDoc(): jsPDF {
   );
 
   addBullet('Active Woodwork Jobs', 'Count of currently running commissions across Pending, In Progress, and Quality Check states.');
-  addBullet('Raw Timber & Materials Stock', 'Total quantity of stored lumber pieces, board feet, and hardware items, with low-stock warnings highlighted in amber.');
+  addBullet('Registered Clients', 'Total count of registered client accounts categorized across Corporate, Institutional, and Private tiers.');
   addBullet('Total Payments Cleared', 'Cumulative revenue received in Sierra Leone Leones (Le) across all recorded project deposits and installments.');
-  addBullet('Active Client Portfolio', 'Total registered clients categorized into Corporate, Institutional, and Private accounts.');
+  addBullet('Active Client Portfolio', 'Direct overview of client accounts, outstanding commissions, and contact details.');
 
   addSectionHeading('3.2 Rapid Action Shortcuts');
   addParagraph(
     'Convenient quick-action buttons at the top of the Workshop Hub allow managers to execute frequent tasks in one click:'
   );
   addBullet('New Job Commission', 'Opens the job creation modal to quote and commission a new project.');
-  addBullet('Log Material Intake', 'Opens inventory entry to log arriving lumber trucks, board feet, or hardware.');
-  addBullet('Record Cash Voucher', 'Logs immediate petty cash, generator fuel, or utility expenses.');
+  addBullet('Add New Client', 'Opens client registration to record company, institution, or private accounts.');
   addBullet('Issue Client Invoice', 'Redirects to the invoice workbench with client pre-selection.');
 
   addSectionHeading('3.3 System Health & Connectivity Indicator');
@@ -502,49 +496,15 @@ export function generateUserManualPDFDoc(): jsPDF {
   );
 
   // ==========================================
-  // CHAPTER 4: INVENTORY & TIMBER LOGISTICS
+  // CHAPTER 4: CUSTOMER & CLIENT DIRECTORY
   // ==========================================
   doc.addPage();
-  drawHeader('Chapter 4: Inventory & Timber Logistics');
+  drawHeader('Chapter 4: Customer Directory');
   y = 22;
 
-  addChapterHeading('4', 'Inventory & Timber Logistics Management');
+  addChapterHeading('4', 'Customer & Client Relationship Management');
 
-  addSectionHeading('4.1 Inventory Categorization');
-  addParagraph(
-    'Swedswood maintains strict accounting of workshop materials divided into distinct logistical classes:'
-  );
-  addBullet('Hardwood & Sawn Timber', 'Locally sourced and imported timber species including Mahogany, Teak, Cedar, Iroko, and Plywood boards.');
-  addBullet('Joinery Hardware', 'Heavy-duty drawer runners, ball-bearing hinges, mortise locks, handles, dowels, and structural fasteners.');
-  addBullet('Finishing & Chemicals', 'Polyurethane sealers, wood stains, clear lacquers, sanding discs, glues, and thinners.');
-  addBullet('Consumables & PPE', 'Safety goggles, respirators, router bits, and table-saw replacement blades.');
-
-  addSectionHeading('4.2 Adding & Updating Inventory Items');
-  addParagraph(
-    '1. Click "+ Add Inventory Item" within the Inventory tab.\n' +
-    '2. Input the item name, category, timber dimensions (thickness x width x length in inches or meters).\n' +
-    '3. Enter current stock quantity, unit of measurement (pieces, planks, packets, liters).\n' +
-    '4. Set the purchase unit cost in Sierra Leone Leones (Le).\n' +
-    '5. Define the Minimum Alert Threshold (e.g. 10 planks). When stock drops below this number, the system automatically flags the item.'
-  );
-
-  addSectionHeading('4.3 Job Material Allocation & Wastage Management');
-  addParagraph(
-    'When carpenters consume lumber on a project, materials are logged directly against the job commission ID. ' +
-    'The system automatically deducts the quantity from central inventory and tallies the total material expenditure ' +
-    'against the client quote to determine project profitability.'
-  );
-
-  // ==========================================
-  // CHAPTER 5: CUSTOMER & CLIENT DIRECTORY
-  // ==========================================
-  doc.addPage();
-  drawHeader('Chapter 5: Customer Directory');
-  y = 22;
-
-  addChapterHeading('5', 'Customer & Client Relationship Management');
-
-  addSectionHeading('5.1 Three Client Classification Tiers');
+  addSectionHeading('4.1 Three Client Classification Tiers');
   addParagraph(
     'To streamline billing, terms, and tax handling, the system classifies all customer accounts into three official categories:'
   );
@@ -552,29 +512,29 @@ export function generateUserManualPDFDoc(): jsPDF {
   addBullet('Institution', 'Government ministries, embassies, universities, educational boards, and non-profit organizations.');
   addBullet('Private', 'Individual home owners, residential clients, and private commissioners.');
 
-  addSectionHeading('5.2 Client Profile Dossiers');
+  addSectionHeading('4.2 Client Profile Dossiers');
   addParagraph(
     'Each client dossier retains comprehensive records including primary contact person, direct phone, WhatsApp number, ' +
     'email, site delivery address, historical commission count, cumulative contract value, total cash cleared, and ' +
     'live outstanding debt balance.'
   );
 
-  addSectionHeading('5.3 Direct Job Commissioning');
+  addSectionHeading('4.3 Direct Job Commissioning');
   addParagraph(
     'Managers can initiate a job directly from a customer card by clicking "Create Job". This pre-fills customer ' +
     'credentials, eliminating repetitive data entry and preventing duplicate accounts.'
   );
 
   // ==========================================
-  // CHAPTER 6: COMMISSION & JOB MANAGEMENT
+  // CHAPTER 5: COMMISSION & JOB MANAGEMENT
   // ==========================================
   doc.addPage();
-  drawHeader('Chapter 6: Job Commissions');
+  drawHeader('Chapter 5: Job Commissions');
   y = 22;
 
-  addChapterHeading('6', 'Commission & Job Project Management');
+  addChapterHeading('5', 'Commission & Job Project Management');
 
-  addSectionHeading('6.1 Commission Creation Workflow');
+  addSectionHeading('5.1 Commission Creation Workflow');
   addParagraph(
     '1. Navigate to "Job lists" and click "+ New Commission Order".\n' +
     '2. Select an existing client or enter new client details on the fly.\n' +
@@ -584,7 +544,7 @@ export function generateUserManualPDFDoc(): jsPDF {
     '6. Specify start date and client target delivery deadline.'
   );
 
-  addSectionHeading('6.2 Commission Lifecycle Stages');
+  addSectionHeading('5.2 Commission Lifecycle Stages');
   addTable(
     ['Stage', 'Operational Meaning', 'Financial Milestone Expectation'],
     [
@@ -597,22 +557,22 @@ export function generateUserManualPDFDoc(): jsPDF {
     [35, 65, 75]
   );
 
-  addSectionHeading('6.3 Artisan & Staff Allocation');
+  addSectionHeading('5.3 Artisan & Staff Allocation');
   addParagraph(
     'Commission cards permit the assignment of lead carpenters and assistants. Assigned personnel can review ' +
     'the commission specifications from their mobile devices, ensuring exact adherence to customer measurements.'
   );
 
   // ==========================================
-  // CHAPTER 7: INVOICES, RECEIPTS & AUDIT TRAIL
+  // CHAPTER 6: INVOICES, RECEIPTS & AUDIT TRAIL
   // ==========================================
   doc.addPage();
-  drawHeader('Chapter 7: Invoices & Receipts');
+  drawHeader('Chapter 6: Invoices & Receipts');
   y = 22;
 
-  addChapterHeading('7', 'Invoices, Receipts & Installment Clearance');
+  addChapterHeading('6', 'Invoices, Receipts & Installment Clearance');
 
-  addSectionHeading('7.1 Commercial Invoice Generation');
+  addSectionHeading('6.1 Commercial Invoice Generation');
   addParagraph(
     'The Invoices & Receipts module provides complete billing capabilities. Quotes and Invoices feature official ' +
     'Swedswood Enterprise branding, registered tax information, banking coordinates, and custom multi-line itemization.'
@@ -622,11 +582,11 @@ export function generateUserManualPDFDoc(): jsPDF {
     'Official Invoice Rule: No Balance Displayed',
     'In accordance with enterprise accounting standards, official Commercial Invoices show the complete contractual ' +
     'quote amount and scope of works. Outstanding debt balances are NOT displayed on invoices; payment balances are ' +
-    'strictly managed on official Payment Receipts and Client Financial Ledgers.',
+    'strictly managed on official Payment Receipts and Client Statements.',
     'warning'
   );
 
-  addSectionHeading('7.2 Recording Installment Payments & Issuing Receipts');
+  addSectionHeading('6.2 Recording Installment Payments & Issuing Receipts');
   addParagraph(
     'Clients rarely settle large custom woodwork commissions in a single upfront payment. The system provides ' +
     'comprehensive installment tracking:'
@@ -635,13 +595,13 @@ export function generateUserManualPDFDoc(): jsPDF {
   addBullet('Official Payment Receipt', 'Each captured payment generates a branded receipt displaying the Payment ID, date, method, notes, and the Captured Payment Records table.');
   addBullet('Financial Settlement Breakdown', 'Every receipt automatically calculates the Total Contract Value, Cumulative Payments to Date, and the Remaining Balance Due (or displays "Le 0.00 - Fully Settled").');
 
-  addSectionHeading('7.3 Safe Payment Editing & In-UI Confirmations');
+  addSectionHeading('6.3 Safe Payment Editing & In-UI Confirmations');
   addParagraph(
     'To avoid browser freezing inside iframe environments, all payment modifications and deletions utilize ' +
     'in-UI dialog modals with prominent validation error banners. Accidental deletions require explicit two-step confirmation.'
   );
 
-  addSectionHeading('7.4 Immutable Payment Modification Audit Log');
+  addSectionHeading('6.4 Immutable Payment Modification Audit Log');
   addParagraph(
     'Any modification or deletion of a payment installment is permanently recorded in the Payment Audit Log. ' +
     'The log records the timestamp, operator name, order title, action type (CREATED, UPDATED, DELETED), and ' +
@@ -649,15 +609,15 @@ export function generateUserManualPDFDoc(): jsPDF {
   );
 
   // ==========================================
-  // CHAPTER 8: DAILY WORKSHOP & SITE LOGS
+  // CHAPTER 7: DAILY WORKSHOP & SITE LOGS
   // ==========================================
   doc.addPage();
-  drawHeader('Chapter 8: Daily Logs');
+  drawHeader('Chapter 7: Daily Logs');
   y = 22;
 
-  addChapterHeading('8', 'Daily Workshop & Site Activity Logs');
+  addChapterHeading('7', 'Daily Workshop & Site Activity Logs');
 
-  addSectionHeading('8.1 Visual Progress Documentation');
+  addSectionHeading('7.1 Visual Progress Documentation');
   addParagraph(
     'High-end carpentry requires visual proof of craftsmanship and structural integrity. The Daily Logs module ' +
     'enables carpenters and site managers to upload daily photographic entries documenting work stages.'
@@ -667,62 +627,28 @@ export function generateUserManualPDFDoc(): jsPDF {
   addBullet('Finishing Stages', 'Photos of wood grain filling, stain matching, primer coats, and high-gloss lacquering.');
   addBullet('Site Deliveries & Installation', 'Photos of kitchen cabinetry installations, architectural panelling, and final client sign-offs.');
 
-  addSectionHeading('8.2 Log Search & Timeline Inspection');
+  addSectionHeading('7.2 Log Search & Timeline Inspection');
   addParagraph(
     'Logs are tagged by date, artisan, and job title. Clients inquiring about project status can be shown ' +
     'an accurate visual timeline proving steady progress.'
   );
 
   // ==========================================
-  // CHAPTER 9: FINANCIAL ACCOUNTING & CASH FLOW
+  // CHAPTER 8: HUMAN RESOURCES & ARTISAN REGISTRY
   // ==========================================
   doc.addPage();
-  drawHeader('Chapter 9: Financial Accounting');
+  drawHeader('Chapter 8: Human Resources & Staff Registry');
   y = 22;
 
-  addChapterHeading('9', 'Financial Accounting & Cash Flow Ledgers');
+  addChapterHeading('8', 'Human Resources & Artisan Staff Registry');
 
-  addSectionHeading('9.1 Financial Categorization Architecture');
-  addParagraph(
-    'The Financial Ledger classifies all workshop monetary transactions into standardized revenue and expense categories:'
-  );
-
-  addTable(
-    ['Inwards (Revenue) Categories', 'Outwards (Expenditure) Categories'],
-    [
-      ['wood (Raw lumber sales & milling fees)', 'Tools and generator (Fuel, servicing, equipment purchase)'],
-      ['sofa (Custom upholstered furniture)', 'Utilities (Electricity, municipal rates, water supply)'],
-      ['Chair (Dining, office, and lounge seating)', 'Transportation (Timber haulage, site delivery fuel)'],
-      ['Bed (Bedframes, headboards, wardrobes)', 'Material Purchase (Hardware, fasteners, varnishes, glues)'],
-      ['Wood Construction (Roof trusses, decking)', 'Tools and Maintenance (Blade sharpening, machine repairs)'],
-      ['others (Bespoke commissions & restoration)', 'Cast (Foundry, metal framing & brackets)'],
-      ['', 'others (Sundry workshop consumables)']
-    ],
-    [87, 87]
-  );
-
-  addSectionHeading('9.2 Net Cash Position & Audit Filtering');
-  addParagraph(
-    'The ledger automatically calculates Total Inflows, Total Outflows, and Current Net Cash Surplus/Deficit. ' +
-    'Users can filter records by date ranges, transaction types, or search keywords to reconcile cash books.'
-  );
-
-  // ==========================================
-  // CHAPTER 10: HUMAN RESOURCES & ARTISAN REGISTRY
-  // ==========================================
-  doc.addPage();
-  drawHeader('Chapter 10: Human Resources & Staff Registry');
-  y = 22;
-
-  addChapterHeading('10', 'Human Resources & Artisan Staff Registry');
-
-  addSectionHeading('10.1 Staff Roster & Artisan Profiles');
+  addSectionHeading('8.1 Staff Roster & Artisan Profiles');
   addParagraph(
     'The Employees module maintains profiles for master carpenters, apprentices, polishers, and machine operators. ' +
     'Profiles include contact telephone numbers, emergency contacts, hire dates, and role assignments.'
   );
 
-  addSectionHeading('10.2 Role Allocations & Workshop Governance');
+  addSectionHeading('8.2 Role Allocations & Workshop Governance');
   addParagraph(
     'Workforce governance is centered around operational roles and project assignments:'
   );
@@ -731,44 +657,44 @@ export function generateUserManualPDFDoc(): jsPDF {
   addBullet('Disciplinary & Warning Letters', 'Formal written warnings can be attached to an employee profile to ensure professional standards and punctuality across the workshop.');
 
   // ==========================================
-  // CHAPTER 11: AUDIT REPORTS & MONTHLY TRENDS
+  // CHAPTER 9: AUDIT REPORTS & MONTHLY TRENDS
   // ==========================================
   doc.addPage();
-  drawHeader('Chapter 11: Audit Reports & Trends');
+  drawHeader('Chapter 9: Audit Reports & Trends');
   y = 22;
 
-  addChapterHeading('11', 'Audit Reports & Monthly Trends Analytics');
+  addChapterHeading('9', 'Audit Reports & Monthly Trends Analytics');
 
-  addSectionHeading('11.1 Executive Audit Dossiers');
+  addSectionHeading('9.1 Executive Audit Dossiers');
   addParagraph(
-    'The Audit Reports module synthesizes data from inventory, jobs, financial ledgers, and payments into clean, ' +
+    'The Audit Reports module synthesizes data from jobs, clients, and cleared payments into clean, ' +
     'printable executive reports suitable for bank submissions, tax accounting, and partner reviews.'
   );
 
-  addSectionHeading('11.2 Monthly Trends & Variance Analytics');
+  addSectionHeading('9.2 Monthly Trends & Variance Analytics');
   addParagraph(
     'The integrated Monthly Trends section provides dynamic charts (powered by Recharts) comparing:'
   );
   addBullet('Job Completion Trajectories', 'Monthly volume of finished and delivered commissions.');
-  addBullet('Material Cost Variances', 'Fluctuations in timber and hardware purchasing costs across calendar months.');
-  addBullet('Profit Margin Trends', 'Net revenue spread after deducting direct project materials and labor.');
+  addBullet('Recorded Cost Variances', 'Fluctuations in direct project costs across calendar months.');
+  addBullet('Profit Margin Trends', 'Net revenue spread after deducting recorded direct job costs.');
 
   // ==========================================
-  // CHAPTER 12: SETTINGS, BACKUPS & DATA LOSS
+  // CHAPTER 10: SETTINGS, BACKUPS & DATA LOSS
   // ==========================================
   doc.addPage();
-  drawHeader('Chapter 12: Settings & Data Backups');
+  drawHeader('Chapter 10: Settings & Data Backups');
   y = 22;
 
-  addChapterHeading('12', 'Settings, Data Backups & Zero Data Loss Protocol');
+  addChapterHeading('10', 'Settings, Data Backups & Zero Data Loss Protocol');
 
-  addSectionHeading('12.1 Backup & Recovery Hub');
+  addSectionHeading('10.1 Backup & Recovery Hub');
   addParagraph(
     'Located exclusively within the Settings tab, the Backup & Recovery Hub gives authorized active users ' +
     'complete control over their business records:'
   );
 
-  addBullet('Backup System Data (JSON Download)', 'Exports a complete offline JSON archive containing all inventory, clients, jobs, payments, invoices, daily logs, and employee profiles. Keep this file on a secure USB drive or external drive.');
+  addBullet('Backup System Data (JSON Download)', 'Exports a complete offline JSON archive containing all clients, jobs, payments, invoices, proforma invoices, daily logs, and employee profiles. Keep this file on a secure USB drive or external drive.');
   addBullet('Restore JSON File (Upload)', 'Restores the complete database state from a previously saved JSON snapshot in seconds.');
   addBullet('Bring Back Cloud Data (Restore Till Today)', 'Pulls all latest records from Google Cloud Firestore, synchronizing local browser storage with the cloud database.');
 
@@ -780,22 +706,22 @@ export function generateUserManualPDFDoc(): jsPDF {
   );
 
   // ==========================================
-  // CHAPTER 13: FAQ & TROUBLESHOOTING
+  // CHAPTER 11: FAQ & TROUBLESHOOTING
   // ==========================================
   doc.addPage();
-  drawHeader('Chapter 13: FAQ & Troubleshooting');
+  drawHeader('Chapter 11: FAQ & Troubleshooting');
   y = 22;
 
-  addChapterHeading('13', 'Frequently Asked Questions & Troubleshooting');
+  addChapterHeading('11', 'Frequently Asked Questions & Troubleshooting');
 
-  addSectionHeading('13.1 Common Questions');
+  addSectionHeading('11.1 Common Questions');
 
   addBullet('What happens if the internet goes offline during work?', 'You can continue working without disruption. All entries save to local storage immediately and sync with Cloud Firestore once reconnected.');
-  addBullet('Why doesn’t the customer balance show on the printed invoice?', 'By accounting design, invoices show total quote contracts. Balances are tracked and displayed on Payment Receipts and the Customer Ledger.');
+  addBullet('Why doesn’t the customer balance show on the printed invoice?', 'By accounting design, invoices show total quote contracts. Balances are tracked and displayed on Payment Receipts and the Customer Account.');
   addBullet('How can I correct an accidental payment entry?', 'Navigate to Invoices & Receipts or the Customer tab, find the installment, and click the Edit icon. The change is verified in an in-UI modal and recorded in the audit trail.');
   addBullet('Where can I download the latest User Manual PDF?', 'You can download the complete manual at any time from the Settings tab or the top bar by clicking "Download User Manual (PDF)".');
 
-  addSectionHeading('13.2 Technical Support & Inquiries');
+  addSectionHeading('11.2 Technical Support & Inquiries');
   addParagraph(
     'For technical assistance, system customization, or training workshops:\n' +
     '• Swedswood Enterprise IT Support Desk\n' +

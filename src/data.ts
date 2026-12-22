@@ -1,18 +1,13 @@
 import { 
-  InventoryItem, 
-  InventoryTransaction, 
   Customer, 
   Employee, 
   Job, 
-  FinancialTransaction, 
   DailyWorkLog, 
   RegistrationRequest, 
   WarningLetter, 
   SavedInvoice, 
   PaymentAuditLogEntry 
 } from './types';
-
-export const INITIAL_INVENTORY: InventoryItem[] = [];
 
 export const INITIAL_CUSTOMERS: Customer[] = [];
 
@@ -30,10 +25,6 @@ export const INITIAL_EMPLOYEES: Employee[] = [
 ];
 
 export const INITIAL_JOBS: Job[] = [];
-
-export const INITIAL_INVENTORY_TRANSACTIONS: InventoryTransaction[] = [];
-
-export const INITIAL_FINANCIALS: FinancialTransaction[] = [];
 
 export const INITIAL_DAILY_WORK_LOGS: DailyWorkLog[] = [];
 

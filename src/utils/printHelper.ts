@@ -5,12 +5,9 @@ export type PrintDocumentType =
   | 'bulk-invoices'
   | 'bulk-receipts'
   | 'report'
-  | 'financial-ledger'
-  | 'financial-voucher'
   | 'dashboard'
   | 'documents'
   | 'document-single'
-  | 'inventory'
   | 'customers'
   | 'employees'
   | 'invoices-ledger'
@@ -18,9 +15,6 @@ export type PrintDocumentType =
   | 'daily-work'
   | 'settings'
   | 'manual'
-  | 'fuel'
-  | 'fuel-single'
-  | 'tools'
   | 'passwords';
 
 export const setPrintMode = (type: PrintDocumentType) => {
@@ -80,11 +74,9 @@ if (typeof window !== 'undefined') {
         ['invoice-print-area', 'invoice'],
         ['document-single-print-area', 'document-single'],
         ['bulk-print-area', 'bulk-invoices'],
-        ['financial-voucher-print-area', 'financial-voucher'],
         ['manual-print-area', 'manual'],
         ['proforma-print-area', 'proforma'],
         ['report-print-area', 'report'],
-        ['financial-ledger-print-area', 'financial-ledger'],
       ];
 
       for (const [elId, mode] of visibleChecks) {
@@ -99,15 +91,12 @@ if (typeof window !== 'undefined') {
         ['invoices-ledger-print-area', 'invoices-ledger'],
         ['customers-print-area', 'customers'],
         ['jobs-print-area', 'jobs'],
-        ['inventory-print-area', 'inventory'],
         ['employees-print-area', 'employees'],
         ['daily-work-print-area', 'daily-work'],
         ['documents-print-area', 'documents'],
         ['dashboard-print-area', 'dashboard'],
         ['settings-print-area', 'settings'],
         ['manual-print-area', 'manual'],
-        ['fuel-print-area', 'fuel'],
-        ['tools-print-area', 'tools'],
         ['passwords-print-area', 'passwords'],
       ];
 

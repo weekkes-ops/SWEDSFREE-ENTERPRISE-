@@ -15,11 +15,9 @@ import {
   Sparkles, 
   Lock,
   RefreshCw,
-  Package,
   UserCheck,
   Wrench,
   Receipt,
-  DollarSign,
   Users,
   BookOpen,
   ExternalLink,
@@ -48,11 +46,9 @@ interface SettingsManagerProps {
   onClearData: (silent?: boolean) => void;
   onOpenManual?: () => void;
   recordCounts: {
-    inventory: number;
     customers: number;
     employees: number;
     jobs: number;
-    financials: number;
     dailyLogs: number;
     savedInvoices: number;
     officialDocuments?: number;
@@ -177,7 +173,7 @@ export default function SettingsManager({
             </div>
 
             <p className="relative z-10 text-xs text-slate-200 leading-relaxed">
-              Contains complete step-by-step guidance covering role permissions (Admin, Manager, Auditor, Staff), raw timber and hardware inventory management, client classification (Company, Institution, Private), commission quote pricing in Le, commercial invoicing without balances, payment installment receipts with full financial settlement breakdown, immutable audit logging, daily photo logs, and zero data loss offline recovery.
+              Contains complete step-by-step guidance covering role permissions (Admin, Manager, Auditor, Staff), client classification (Company, Institution, Private), commission quote pricing in Le, commercial invoicing without balances, payment installment receipts with full financial settlement breakdown, immutable audit logging, daily photo logs, and zero data loss offline recovery.
             </p>
 
             <div className="relative z-10 flex flex-wrap items-center gap-3 pt-1">
@@ -278,7 +274,7 @@ export default function SettingsManager({
                     <span>Backup System Data</span>
                   </div>
                   <p className="text-xs text-slate-500 leading-relaxed">
-                    Download an offline JSON snapshot of all jobs, inventory, client ledgers, financial transactions, invoices, and employee records.
+                    Download an offline JSON snapshot of all jobs, client ledgers, invoices, daily logs, official documents, and employee records.
                   </p>
                 </div>
 
@@ -502,14 +498,6 @@ export default function SettingsManager({
 
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex items-center gap-2.5">
-                <Package className="w-4 h-4 text-amber-600 shrink-0" />
-                <div>
-                  <p className="font-black text-slate-900">{recordCounts.inventory}</p>
-                  <p className="text-[10px] text-slate-500 font-semibold">Inventory Items</p>
-                </div>
-              </div>
-
-              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex items-center gap-2.5">
                 <UserCheck className="w-4 h-4 text-blue-600 shrink-0" />
                 <div>
                   <p className="font-black text-slate-900">{recordCounts.customers}</p>
@@ -530,14 +518,6 @@ export default function SettingsManager({
                 <div>
                   <p className="font-black text-slate-900">{recordCounts.savedInvoices}</p>
                   <p className="text-[10px] text-slate-500 font-semibold">Saved Invoices</p>
-                </div>
-              </div>
-
-              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex items-center gap-2.5">
-                <DollarSign className="w-4 h-4 text-emerald-700 shrink-0" />
-                <div>
-                  <p className="font-black text-slate-900">{recordCounts.financials}</p>
-                  <p className="text-[10px] text-slate-500 font-semibold">Ledger Items</p>
                 </div>
               </div>
 
@@ -621,11 +601,9 @@ export default function SettingsManager({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              <tr><td className="py-2 px-3 font-bold">Inventory Materials</td><td className="py-2 px-3 text-right font-mono">{recordCounts.inventory}</td></tr>
               <tr><td className="py-2 px-3 font-bold">Registered Clients / Customers</td><td className="py-2 px-3 text-right font-mono">{recordCounts.customers}</td></tr>
               <tr><td className="py-2 px-3 font-bold">Workshop Commissions &amp; Jobs</td><td className="py-2 px-3 text-right font-mono">{recordCounts.jobs}</td></tr>
               <tr><td className="py-2 px-3 font-bold">Saved Commercial &amp; Proforma Invoices</td><td className="py-2 px-3 text-right font-mono">{recordCounts.savedInvoices}</td></tr>
-              <tr><td className="py-2 px-3 font-bold">Financial Cash Ledger Transactions</td><td className="py-2 px-3 text-right font-mono">{recordCounts.financials}</td></tr>
               <tr><td className="py-2 px-3 font-bold">Employees &amp; Staff Accounts</td><td className="py-2 px-3 text-right font-mono">{recordCounts.employees}</td></tr>
               <tr><td className="py-2 px-3 font-bold">Daily Workshop &amp; Site Logs</td><td className="py-2 px-3 text-right font-mono">{recordCounts.dailyLogs}</td></tr>
               <tr><td className="py-2 px-3 font-bold">Official Compliance Documents</td><td className="py-2 px-3 text-right font-mono">{recordCounts.officialDocuments ?? 0}</td></tr>

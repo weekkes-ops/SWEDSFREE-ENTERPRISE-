@@ -4,9 +4,6 @@ import {
   Employee, 
   Customer, 
   Job, 
-  InventoryItem, 
-  InventoryTransaction, 
-  FinancialTransaction, 
   ReportPeriod,
   formatCurrency 
 } from '../types';
@@ -18,7 +15,6 @@ import {
   Users, 
   UserCheck, 
   TrendingUp, 
-  Package, 
   FileText, 
   Briefcase, 
   TrendingDown, 
@@ -44,9 +40,6 @@ interface ReportGeneratorProps {
   employees: Employee[];
   customers: Customer[];
   jobs: Job[];
-  inventory: InventoryItem[];
-  inventoryTransactions: InventoryTransaction[];
-  financialTransactions: FinancialTransaction[];
   currentUser?: Employee | null;
 }
 
@@ -54,24 +47,15 @@ export default function ReportGenerator({
   employees,
   customers,
   jobs,
-  inventory,
-  inventoryTransactions,
-  financialTransactions,
   currentUser
 }: ReportGeneratorProps) {
   const isAuditor = currentUser?.role === 'Auditor';
   const [selectedPeriod, setSelectedPeriod] = useState<ReportPeriod>('All Time');
-  const [activeSubReport, setActiveSubReport] = useState<'FISCAL_BAR_CHART' | 'TRENDS' | 'EMPLOYEES' | 'CUSTOMERS' | 'REVENUE' | 'INVENTORY'>('FISCAL_BAR_CHART');
+  const [activeSubReport, setActiveSubReport] = useState<'FISCAL_BAR_CHART' | 'TRENDS' | 'EMPLOYEES' | 'CUSTOMERS' | 'REVENUE'>('FISCAL_BAR_CHART');
 
-  // Compute available months dynamically from transactions and job commission dates
+  // Compute available months dynamically from job commission dates and payments
   const availableMonths = useMemo(() => {
     const monthSet = new Set<string>();
-    financialTransactions.forEach(t => {
-      if (t.date && t.date.length >= 7) monthSet.add(t.date.slice(0, 7));
-    });
-    inventoryTransactions.forEach(t => {
-      if (t.date && t.date.length >= 7) monthSet.add(t.date.slice(0, 7));
-    });
     jobs.forEach(j => {
       if (j.startDate && j.startDate.length >= 7) monthSet.add(j.startDate.slice(0, 7));
       (j.payments || []).forEach(p => {
@@ -85,16 +69,15 @@ export default function ReportGenerator({
     ['2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10'].forEach(m => monthSet.add(m));
 
     return Array.from(monthSet).sort().reverse();
-  }, [financialTransactions, inventoryTransactions, jobs]);
+  }, [jobs]);
 
-  // Identify latest month containing active financial records or default to 2026-07 (primary workshop activity)
+  // Identify latest month containing active job/payment records or default to 2026-07
   const defaultMonth = useMemo(() => {
-    const activeWithFin = availableMonths.find(m =>
-      financialTransactions.some(t => t.date && t.date.startsWith(m)) ||
-      inventoryTransactions.some(t => t.date && t.date.startsWith(m))
+    const activeWithJobs = availableMonths.find(m =>
+      jobs.some(j => (j.startDate && j.startDate.startsWith(m)) || (j.payments || []).some(p => p.date && p.date.startsWith(m)))
     );
-    return activeWithFin || '2026-07';
-  }, [availableMonths, financialTransactions, inventoryTransactions]);
+    return activeWithJobs || '2026-07';
+  }, [availableMonths, jobs]);
 
   const [selectedMonth, setSelectedMonth] = useState<string>(() => defaultMonth);
   const [selectedYear, setSelectedYear] = useState<number>(2026);
@@ -149,16 +132,6 @@ export default function ReportGenerator({
   };
 
   // 1. Filtered Datasets for selected period
-  const periodFinTx = useMemo(() => 
-    financialTransactions.filter(t => getPeriodFilter(t.date)),
-    [financialTransactions, selectedPeriod, selectedMonth, selectedYear, selectedDate]
-  );
-  
-  const periodInvTx = useMemo(() => 
-    inventoryTransactions.filter(t => getPeriodFilter(t.date)),
-    [inventoryTransactions, selectedPeriod, selectedMonth, selectedYear, selectedDate]
-  );
-  
   const periodJobs = useMemo(() => 
     jobs.filter(j => 
       (j.startDate && getPeriodFilter(j.startDate)) || 
@@ -167,74 +140,27 @@ export default function ReportGenerator({
     ),
     [jobs, selectedPeriod, selectedMonth, selectedYear, selectedDate]
   );
-  
-  const periodCustomers = useMemo(() => 
-    customers.filter(c => getPeriodFilter(c.registrationDate)),
-    [customers, selectedPeriod, selectedMonth, selectedYear, selectedDate]
+
+  // 2. Job payment receipts logged for this period
+  const periodPayments = useMemo(() =>
+    jobs.flatMap(j =>
+      (j.payments || [])
+        .filter(p => p.date && getPeriodFilter(p.date))
+        .map(p => ({ ...p, jobId: j.id, jobTitle: j.title, customerName: j.customerName }))
+    ),
+    [jobs, selectedPeriod, selectedMonth, selectedYear, selectedDate]
   );
 
-  // 2. Employees Metric
-  const activeStaff = employees.filter(e => e.status === 'Active');
-  
-  // Direct Job Labor Cost allocated for commissions active in this period
-  const jobLaborCost = periodJobs.reduce((sum, j) => sum + (j.laborCost || 0), 0);
-  const PeriodWagesCost = jobLaborCost;
-
-  // 3. Customer Revenue Metric
-  // Inflow from financial ledger
-  const finIncome = periodFinTx
-    .filter(t => t.type === 'INCOME')
-    .reduce((sum, t) => sum + t.amount, 0);
-
-  // Job payment receipts logged for this period
-  const jobPaymentsCleared = jobs.flatMap(j => (j.payments || []).filter(p => p.date && getPeriodFilter(p.date)))
-    .reduce((sum, p) => sum + p.amount, 0);
-
-  // Non-job revenue (e.g. scrap wood sales, ad-hoc workshop receipts)
-  const nonJobIncome = periodFinTx
-    .filter(t => t.type === 'INCOME' && t.category !== 'Job Payment')
-    .reduce((sum, t) => sum + t.amount, 0);
-
-  // Verified Customer Revenue (cleared client funds)
-  const periodRevenue = Math.max(finIncome, jobPaymentsCleared + nonJobIncome);
-  const newCustomersCount = periodCustomers.length;
-
-  // 4. Period Net Earnings Metric
+  const periodRevenue = periodPayments.reduce((sum, p) => sum + p.amount, 0);
   const totalIncome = periodRevenue;
-  
-  // Expenditures from financial ledger
-  const ledgerExpense = periodFinTx
-    .filter(t => t.type === 'EXPENDITURE')
-    .reduce((sum, t) => sum + t.amount, 0);
 
-  // Operational expenditures from job material allocations and artisan wages if ledger is unpopulated for this period
-  const jobOperationalExpense = periodJobs.reduce((sum, j) => {
+  // Operational expenditures from recorded job costs
+  const totalExpense = periodJobs.reduce((sum, j) => {
     const matCost = (j.materialsUsed || []).reduce((mSum, m) => mSum + (m.totalCost || 0), 0);
     return sum + matCost + (j.laborCost || 0) + (j.otherCosts || 0);
   }, 0);
 
-  const totalExpense = ledgerExpense > 0 ? ledgerExpense : jobOperationalExpense;
   const netEarnings = totalIncome - totalExpense;
-
-  // 5. Lumber Consumed Metric
-  // Inventory stock-out transactions (timber/materials dispatched from stock)
-  const invOutwards = periodInvTx.filter(t => t.type === 'STOCK_OUT' || t.type === 'OUTWARDS');
-  const invOutwardsQty = invOutwards.reduce((sum, t) => sum + t.quantity, 0);
-  const invOutwardsVal = invOutwards.reduce((sum, t) => sum + t.totalValue, 0);
-
-  // Materials consumed directly on jobs in this period
-  const jobMaterialsInPeriod = periodJobs.flatMap(j => j.materialsUsed || []);
-  const jobMatQty = jobMaterialsInPeriod.reduce((sum, m) => sum + m.quantity, 0);
-  const jobMatVal = jobMaterialsInPeriod.reduce((sum, m) => sum + m.totalCost, 0);
-
-  // Prioritize inventory ledger dispatches, with fallback to job materials consumed
-  const outwardsQty = invOutwardsQty > 0 ? invOutwardsQty : jobMatQty;
-  const outwardsVal = invOutwardsVal > 0 ? invOutwardsVal : jobMatVal;
-
-  // Inventory stock-in transactions (materials received into workshop stock)
-  const invInwards = periodInvTx.filter(t => t.type === 'STOCK_IN' || t.type === 'INWARDS');
-  const inwardsQty = invInwards.reduce((sum, t) => sum + t.quantity, 0);
-  const inwardsVal = invInwards.reduce((sum, t) => sum + t.totalValue, 0);
 
   const handlePrint = () => {
     printDocument('report');
@@ -246,14 +172,14 @@ export default function ReportGenerator({
       ['SWEDS WOOD ENTERPRISE - AUDIT DOSSIER REPORT'],
       [`Report Period: ${selectedPeriod}`, `Pivot: ${pivotLabel}`, `Exported Date: ${new Date().toLocaleDateString('en-US')}`],
       [''],
-      ['FINANCIAL TRANSACTIONS LEDGER (PERIOD)'],
-      ['Date', 'Type', 'Category', 'Description', 'Amount (SLE)'],
-      ...periodFinTx.map(t => [
-        t.date || '-',
-        t.type,
-        t.category || '-',
-        (t.description || '').replace(/"/g, '""'),
-        `${t.type === 'INCOME' ? '+' : '-'}${t.amount}`
+      ['CLEARED JOB PAYMENTS (PERIOD)'],
+      ['Date', 'Job ID', 'Client', 'Method', 'Amount (SLE)'],
+      ...periodPayments.map(p => [
+        p.date || '-',
+        p.jobId,
+        (p.customerName || '').replace(/"/g, '""'),
+        p.method || '-',
+        `+${p.amount}`
       ]),
       [''],
       ['JOB COMMISSIONS IN PERIOD'],
@@ -326,31 +252,29 @@ export default function ReportGenerator({
     doc.setFontSize(8);
     doc.setTextColor(50, 50, 50);
     doc.text('DATE', 16, startY + 5);
-    doc.text('TYPE', 40, startY + 5);
-    doc.text('CATEGORY', 65, startY + 5);
-    doc.text('DESCRIPTION', 110, startY + 5);
+    doc.text('JOB', 40, startY + 5);
+    doc.text('CLIENT', 90, startY + 5);
+    doc.text('METHOD', 135, startY + 5);
     doc.text('AMOUNT', pageWidth - 16, startY + 5, { align: 'right' });
 
     startY += 9;
 
     doc.setFont('helvetica', 'normal');
-    const recentTx = periodFinTx.slice(0, 10);
-    if (recentTx.length === 0) {
-      doc.text('No financial transactions recorded for this period.', 16, startY);
+    const recentPayments = periodPayments.slice(0, 10);
+    if (recentPayments.length === 0) {
+      doc.text('No payments recorded for this period.', 16, startY);
       startY += 8;
     } else {
-      recentTx.forEach((tx) => {
+      recentPayments.forEach((pay) => {
         if (startY > 270) {
           doc.addPage();
           startY = 20;
         }
-        doc.text(tx.date || '-', 16, startY);
-        doc.text(tx.type, 40, startY);
-        doc.text(tx.category || '-', 65, startY);
-        const desc = (tx.description || '').substring(0, 30);
-        doc.text(desc, 110, startY);
-        const prefix = tx.type === 'INCOME' ? '+' : '-';
-        doc.text(`${prefix}SLE ${tx.amount.toLocaleString()}`, pageWidth - 16, startY, { align: 'right' });
+        doc.text(pay.date || '-', 16, startY);
+        doc.text((pay.jobTitle || pay.jobId).substring(0, 22), 40, startY);
+        doc.text((pay.customerName || '-').substring(0, 20), 90, startY);
+        doc.text(pay.method || '-', 135, startY);
+        doc.text(`+SLE ${pay.amount.toLocaleString()}`, pageWidth - 16, startY, { align: 'right' });
         startY += 6;
       });
     }
@@ -547,8 +471,7 @@ export default function ReportGenerator({
                   const [y, mon] = m.split('-');
                   const d = new Date(parseInt(y), parseInt(mon) - 1, 1);
                   const label = d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
-                  const hasData = financialTransactions.some(t => t.date && t.date.startsWith(m)) ||
-                                  inventoryTransactions.some(t => t.date && t.date.startsWith(m));
+                  const hasData = jobs.some(j => (j.startDate && j.startDate.startsWith(m)) || (j.payments || []).some(p => p.date && p.date.startsWith(m)));
                   return (
                     <option key={m} value={m}>
                       {label} {hasData ? '• Active Data' : ''}
@@ -654,21 +577,13 @@ export default function ReportGenerator({
           className={`px-5 py-3 text-sm font-semibold border-b-2 transition flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${activeSubReport === 'REVENUE' ? 'border-wood-600 text-wood-900' : 'border-transparent text-gray-400 hover:text-gray-600'}`}
         >
           <TrendingUp className="w-4 h-4" />
-          Revenue Ledger
-        </button>
-        <button
-          onClick={() => setActiveSubReport('INVENTORY')}
-          className={`px-5 py-3 text-sm font-semibold border-b-2 transition flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${activeSubReport === 'INVENTORY' ? 'border-wood-600 text-wood-900' : 'border-transparent text-gray-400 hover:text-gray-600'}`}
-        >
-          <Package className="w-4 h-4" />
-          Inventory Balance
+          Revenue Summary
         </button>
       </div>
 
       {/* NEW SECTION: Monthly Financial Income and Expenditure Trends (Recharts) */}
       {(activeSubReport === 'FISCAL_BAR_CHART' || window.matchMedia('print').matches) && (
         <FiscalIncomeExpenditureSection
-          financialTransactions={financialTransactions}
           jobs={jobs}
           fiscalYear={2026}
         />
@@ -678,9 +593,6 @@ export default function ReportGenerator({
       {activeSubReport === 'TRENDS' && (
         <MonthlyTrendsSection 
           jobs={jobs}
-          inventory={inventory}
-          inventoryTransactions={inventoryTransactions}
-          financialTransactions={financialTransactions}
         />
       )}
 
@@ -787,7 +699,7 @@ export default function ReportGenerator({
           <div className="flex items-center justify-between">
             <h3 className="font-display font-bold text-gray-900 flex items-center gap-1.5">
               <TrendingUp className="w-4 h-4 text-wood-600" />
-              Cash Ledger Flow Summary ({selectedPeriod})
+              Revenue Flow Summary ({selectedPeriod})
             </h3>
             <span className={`text-xs font-bold font-mono px-2.5 py-1 rounded border ${netEarnings >= 0 ? 'text-emerald-800 bg-emerald-50 border-emerald-200' : 'text-red-800 bg-red-50 border-red-200'}`}>
               Net Income for Period: {netEarnings >= 0 ? '+' : '-'}{formatCurrency(Math.abs(netEarnings), 0)}
@@ -799,19 +711,19 @@ export default function ReportGenerator({
             {/* Incomes */}
             <div className="space-y-2 border border-gray-100 p-3.5 rounded-xl bg-gray-50/50">
               <h4 className="text-xs font-extrabold uppercase tracking-wider text-emerald-800 flex items-center gap-1">
-                <ArrowDownRight className="w-4 h-4" /> Inflows (Income Receipts)
+                <ArrowDownRight className="w-4 h-4" /> Inflows (Cleared Job Payments)
               </h4>
               <div className="space-y-1.5 max-h-[220px] overflow-y-auto pr-1 text-xs">
-                {periodFinTx.filter(t => t.type === 'INCOME').length === 0 ? (
-                  <p className="text-xs text-gray-400 text-center py-4 font-medium">No income receipts in this period.</p>
+                {periodPayments.length === 0 ? (
+                  <p className="text-xs text-gray-400 text-center py-4 font-medium">No cleared payments in this period.</p>
                 ) : (
-                  periodFinTx.filter(t => t.type === 'INCOME').map(t => (
-                    <div key={t.id} className="p-2.5 bg-white rounded-lg border border-gray-100 flex items-center justify-between">
+                  periodPayments.map(p => (
+                    <div key={p.id} className="p-2.5 bg-white rounded-lg border border-gray-100 flex items-center justify-between">
                       <div>
-                        <p className="font-bold text-gray-800">{t.description}</p>
-                        <span className="text-[10px] text-gray-400 font-mono">{t.date}</span>
+                        <p className="font-bold text-gray-800">{p.jobTitle} ({p.customerName})</p>
+                        <span className="text-[10px] text-gray-400 font-mono">{p.date} &bull; {p.method}</span>
                       </div>
-                      <span className="font-mono font-bold text-emerald-700">+{formatCurrency(t.amount, 0)}</span>
+                      <span className="font-mono font-bold text-emerald-700">+{formatCurrency(p.amount, 0)}</span>
                     </div>
                   ))
                 )}
@@ -821,109 +733,31 @@ export default function ReportGenerator({
             {/* Expenses */}
             <div className="space-y-2 border border-gray-100 p-3.5 rounded-xl bg-gray-50/50">
               <h4 className="text-xs font-extrabold uppercase tracking-wider text-red-800 flex items-center gap-1">
-                <ArrowUpRight className="w-4 h-4" /> Outflows (Expenditures)
+                <ArrowUpRight className="w-4 h-4" /> Outflows (Recorded Job Costs)
               </h4>
               <div className="space-y-1.5 max-h-[220px] overflow-y-auto pr-1 text-xs">
-                {periodFinTx.filter(t => t.type === 'EXPENDITURE').length === 0 ? (
-                  <p className="text-xs text-gray-400 text-center py-4 font-medium">No expenditures in this period.</p>
+                {periodJobs.filter(j => ((j.laborCost || 0) + (j.otherCosts || 0) + (j.materialsUsed || []).reduce((s, m) => s + (m.totalCost || 0), 0)) > 0).length === 0 ? (
+                  <p className="text-xs text-gray-400 text-center py-4 font-medium">No job costs recorded in this period.</p>
                 ) : (
-                  periodFinTx.filter(t => t.type === 'EXPENDITURE').map(t => (
-                    <div key={t.id} className="p-2.5 bg-white rounded-lg border border-gray-100 flex items-center justify-between">
-                      <div>
-                        <p className="font-bold text-gray-800">{t.description}</p>
-                        <span className="text-[10px] text-gray-400 font-mono">{t.date}</span>
+                  periodJobs
+                    .map(j => ({
+                      job: j,
+                      cost: (j.laborCost || 0) + (j.otherCosts || 0) + (j.materialsUsed || []).reduce((s, m) => s + (m.totalCost || 0), 0)
+                    }))
+                    .filter(item => item.cost > 0)
+                    .map(({ job, cost }) => (
+                      <div key={job.id} className="p-2.5 bg-white rounded-lg border border-gray-100 flex items-center justify-between">
+                        <div>
+                          <p className="font-bold text-gray-800">{job.title}</p>
+                          <span className="text-[10px] text-gray-400 font-mono">{job.startDate}</span>
+                        </div>
+                        <span className="font-mono font-bold text-red-600">-{formatCurrency(cost, 0)}</span>
                       </div>
-                      <span className="font-mono font-bold text-red-600">-{formatCurrency(t.amount, 0)}</span>
-                    </div>
-                  ))
+                    ))
                 )}
               </div>
             </div>
 
-          </div>
-        </div>
-      )}
-
-      {/* SUB-REPORT 4: Inventory balance period audit */}
-      {(activeSubReport === 'INVENTORY' || window.matchMedia('print').matches) && (
-        <div className="bg-white rounded-2xl border border-wood-100 shadow-xs p-6 space-y-4 print:border-none print:shadow-none print:p-0">
-          <div className="flex items-center justify-between">
-            <h3 className="font-display font-bold text-gray-900 flex items-center gap-1.5">
-              <Package className="w-4 h-4 text-wood-600" />
-              Raw Materials & Hardware Stock Balance Audit ({selectedPeriod})
-            </h3>
-            <span className="text-xs text-slate-700 bg-slate-50 px-2.5 py-1 rounded border border-slate-200 font-bold">
-              {inventory.length} tracked materials
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-            <div className="p-4 bg-gray-50 border border-gray-100 rounded-xl flex items-center justify-between">
-              <div>
-                <span className="text-[10px] text-gray-400 font-bold uppercase">Inflow Purchases / Logged Inwards</span>
-                <p className="text-xl font-bold font-mono text-emerald-800 mt-1">
-                  {inwardsQty} <span className="text-xs text-gray-500 font-normal">items</span>
-                </p>
-                <p className="text-[10px] text-gray-400 mt-0.5">Asset purchase cost: {formatCurrency(inwardsVal, 0)}</p>
-              </div>
-              <ArrowDownRight className="w-8 h-8 text-emerald-600" />
-            </div>
-
-            <div className="p-4 bg-gray-50 border border-gray-100 rounded-xl flex items-center justify-between">
-              <div>
-                <span className="text-[10px] text-gray-400 font-bold uppercase">Outflow Consumed / Logged Outwards</span>
-                <p className="text-xl font-bold font-mono text-amber-800 mt-1">
-                  {outwardsQty} <span className="text-xs text-gray-500 font-normal">items</span>
-                </p>
-                <p className="text-[10px] text-gray-400 mt-0.5">Production expense: {formatCurrency(outwardsVal, 0)}</p>
-              </div>
-              <ArrowUpRight className="w-8 h-8 text-amber-600" />
-            </div>
-          </div>
-
-          {/* Current Stock Health table */}
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
-              <thead>
-                <tr className="bg-gray-50 border-b border-gray-100 text-[10px] uppercase tracking-wider text-gray-400 font-bold">
-                  <th className="py-2.5 px-3">Material Name</th>
-                  <th className="py-2.5 px-3">Category</th>
-                  <th className="py-2.5 px-3 text-right">Stock</th>
-                  <th className="py-2.5 px-3 text-right text-emerald-700">Stock-In</th>
-                  <th className="py-2.5 px-3 text-right text-amber-700">Stock-Out</th>
-                  <th className="py-2.5 px-3 text-right text-wood-950">Balance</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-50 text-gray-700">
-                {inventory.map(item => {
-                  const itemTx = inventoryTransactions.filter(t => t.itemId === item.id);
-                  const txIn = itemTx.filter(t => t.type === 'STOCK_IN' || t.type === 'INWARDS').reduce((s, t) => s + t.quantity, 0);
-                  const txOut = itemTx.filter(t => t.type === 'STOCK_OUT' || t.type === 'OUTWARDS').reduce((s, t) => s + t.quantity, 0);
-                  const stockIn = Math.max(0, (item.stockIn || 0) + txIn);
-                  const stockOut = Math.max(0, (item.stockOut || 0) + txOut);
-                  const stock = item.initialStock !== undefined ? item.initialStock : (stockIn > 0 ? stockIn : (item.currentStock + stockOut));
-                  const balance = item.currentStock;
-                  return (
-                    <tr key={item.id} className="hover:bg-gray-50/30 transition">
-                      <td className="py-2.5 px-3 font-bold text-gray-800">{item.name}</td>
-                      <td className="py-2.5 px-3 text-gray-400 font-bold uppercase text-[10px]">{item.category}</td>
-                      <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-800">
-                        {stock} {item.unit}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-700">
-                        +{stockIn} {item.unit}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono font-bold text-amber-700">
-                        -{stockOut} {item.unit}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono font-black text-wood-950">
-                        {balance} {item.unit}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
           </div>
         </div>
       )}

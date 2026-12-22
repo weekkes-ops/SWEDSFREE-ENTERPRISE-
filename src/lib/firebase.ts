@@ -33,6 +33,7 @@ const isBrowser = typeof window !== 'undefined';
 
 const firestoreSettings: FirestoreSettings = {
   ignoreUndefinedProperties: true,
+  // Force long-polling in browsers to avoid 10s WebChannel streaming timeouts behind proxies or sandboxed iframes
   ...(isBrowser ? { experimentalForceLongPolling: true } : {}),
 };
 

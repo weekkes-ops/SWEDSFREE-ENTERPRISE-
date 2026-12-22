@@ -10,7 +10,7 @@ import {
   getDocFromServer,
   enableNetwork
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { db, FIREBASE_API_KEY } from './firebase';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { idbGet, idbRemove, idbSet, safeLocalStorageRemove, safeLocalStorageSet } from './localCacheDb';
 
@@ -370,6 +370,24 @@ function isBrowserOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
+async function checkFirestoreRestReachable(): Promise<boolean> {
+  if (typeof fetch !== 'function' || !firebaseConfig.projectId || !FIREBASE_API_KEY) {
+    return false;
+  }
+  const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${encodeURIComponent(dbId)}/documents/test/connection?key=${encodeURIComponent(FIREBASE_API_KEY)}`;
+  try {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
+    const res = await fetch(url, { method: 'GET', signal: controller?.signal });
+    if (timer) clearTimeout(timer);
+    // 200 (found), 404 (not found), or 403 (rules) all prove the project, DB ID, API key, and network are reachable
+    return res.status === 200 || res.status === 404 || res.status === 403;
+  } catch {
+    return false;
+  }
+}
+
 let connectionCheckPromise: Promise<boolean> | null = null;
 
 export async function testConnection(): Promise<boolean> {
@@ -381,50 +399,57 @@ export async function testConnection(): Promise<boolean> {
   }
 
   connectionCheckPromise = (async () => {
-    const attemptCheck = async () => {
+    const retryDelays = [1500, 3000];
+    let lastError: unknown = null;
+
+    for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
       try {
-        await enableNetwork(db);
-      } catch {
-        // Ignore if already enabled
-      }
-      await getDocFromServer(doc(db, 'test', 'connection'));
-    };
+        await getDocFromServer(doc(db, 'test', 'connection'));
+        return true;
+      } catch (error) {
+        lastError = error;
+        const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+        const isTransientOffline =
+          msg.includes('the client is offline') ||
+          msg.includes('unavailable') ||
+          msg.includes('could not reach cloud firestore');
 
-    try {
-      await attemptCheck();
-      return true;
-    } catch (error) {
-      const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-      const isTransientOffline =
-        msg.includes('the client is offline') ||
-        msg.includes('unavailable') ||
-        msg.includes('could not reach cloud firestore');
-
-      if (isTransientOffline && !isBrowserOffline()) {
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-        try {
-          await attemptCheck();
-          return true;
-        } catch (retryError) {
-          const retryMsg = retryError instanceof Error ? retryError.message : String(retryError);
-          if (retryMsg.toLowerCase().includes('the client is offline')) {
-            console.error('Please check your Firebase configuration (the client is offline).');
-          }
-          if (isQuotaError(retryError)) {
-            recordFirestoreFailure(retryError, 'test/connection');
-          }
+        if (isQuotaError(error)) {
+          recordFirestoreFailure(error, 'test/connection');
           return false;
         }
-      }
 
-      if (isQuotaError(error)) {
-        recordFirestoreFailure(error, 'test/connection');
+        if (isTransientOffline && !isBrowserOffline() && attempt < retryDelays.length) {
+          await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
+          continue;
+        }
+        break;
       }
-      return false;
-    } finally {
-      connectionCheckPromise = null;
     }
-  })();
+
+    const finalMsg = (lastError instanceof Error ? lastError.message : String(lastError || '')).toLowerCase();
+    if (
+      (finalMsg.includes('the client is offline') ||
+        finalMsg.includes('could not reach cloud firestore') ||
+        finalMsg.includes('unavailable')) &&
+      !isBrowserOffline()
+    ) {
+      const restOk = await checkFirestoreRestReachable();
+      if (restOk) {
+        try {
+          await enableNetwork(db);
+        } catch {
+          // Ignore
+        }
+        return true;
+      }
+      console.error('Please check your Firebase configuration (the client is offline).');
+    }
+
+    return false;
+  })().finally(() => {
+    connectionCheckPromise = null;
+  });
 
   return connectionCheckPromise;
 }

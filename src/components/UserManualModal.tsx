@@ -8,12 +8,10 @@ import {
   ShieldCheck, 
   Database, 
   Users, 
-  Package, 
   UserCheck, 
   Wrench, 
   Receipt, 
   Camera, 
-  DollarSign, 
   FileBarChart, 
   Settings, 
   HelpCircle,
@@ -60,7 +58,7 @@ export const CHAPTERS: ManualChapter[] = [
     content: [
       {
         heading: 'Executive Purpose & Platform Scope',
-        text: 'The Swedswood Carpentry and Timber Construction Management System is an enterprise-grade web application built to streamline operations for custom woodwork shops, timber merchants, and joinery factories in Sierra Leone. The system unifies inventory tracking, client portfolios, commission job orders, branded commercial invoicing, installment payment receipts, daily work photo logs, and financial cash ledgers into a single, cohesive workflow.'
+        text: 'The Swedswood Carpentry and Timber Construction Management System is an enterprise-grade web application built to streamline operations for custom woodwork shops and joinery factories in Sierra Leone. The system unifies client portfolios, commission job orders, branded commercial invoicing, proforma quotes, installment payment receipts, official documents, daily work photo logs, and audit reports into a single, cohesive workflow.'
       },
       {
         heading: 'Zero Data Loss Dual Persistence Protocol',
@@ -85,9 +83,9 @@ export const CHAPTERS: ManualChapter[] = [
         heading: 'Four Defined Operational Security Roles',
         bullets: [
           { title: 'Administrator (Admin)', desc: 'Full authority across all workshop modules, system settings, employee approvals, database backups, and clean-slate resets.' },
-          { title: 'Operations Manager', desc: 'Manages jobs, inventory, client accounts, quotes, invoices, installment clearances, and workforce schedules.' },
+          { title: 'Operations Manager', desc: 'Manages jobs, client accounts, quotes, invoices, installment clearances, and workforce schedules.' },
           { title: 'Financial Auditor', desc: 'Dedicated read-only inspection access to invoices, receipts, payment histories, and immutable audit trails without permission to delete records.' },
-          { title: 'Artisan / Staff', desc: 'Shop floor access to log daily photo work, check assigned commission specs, and record timber usage.' }
+          { title: 'Artisan / Staff', desc: 'Shop floor access to log daily photo work and view assigned work guidance.' }
         ]
       },
       {
@@ -96,12 +94,10 @@ export const CHAPTERS: ManualChapter[] = [
           headers: ['Module / Capability', 'Admin', 'Manager', 'Auditor', 'Staff'],
           rows: [
             ['Workshop Hub Dashboard', 'Full Access', 'Full Access', 'Read-Only', 'Restricted'],
-            ['Inventory & Raw Timber', 'Full Access', 'Full Access', 'Read-Only', 'Log Usage Only'],
             ['Client Directory', 'Full Access', 'Full Access', 'Read-Only', 'No Access'],
             ['Job Commissions', 'Full Access', 'Full Access', 'Read-Only', 'Assigned Only'],
             ['Invoicing & Receipts', 'Full Access', 'Full Access', 'Read-Only', 'No Access'],
             ['Payment Audit Trail', 'Full Access', 'Full Access', 'Audit View', 'No Access'],
-            ['Financial Cash Ledger', 'Full Access', 'Full Access', 'Audit View', 'No Access'],
             ['Employee Staff Registry', 'Full Access', 'Full Access', 'Read-Only', 'No Access'],
             ['Backup & Restore (Settings)', 'Full Access', 'Full Access', 'No Access', 'No Access'],
             ['Database Fresh Start', 'Admin Only', 'No Access', 'No Access', 'No Access']
@@ -122,36 +118,14 @@ export const CHAPTERS: ManualChapter[] = [
         heading: 'Real-Time Operational Indicators',
         bullets: [
           { title: 'Active Woodwork Jobs', desc: 'Live count of orders in Pending, In Progress, or Quality Check stages.' },
-          { title: 'Materials & Timber Stock', desc: 'Stored timber planks, board feet, and hardware items, with low-stock warnings highlighted.' },
           { title: 'Total Cleared Revenue', desc: 'Cumulative revenue received in Sierra Leone Leones (Le) across all recorded project deposits and installments.' },
-          { title: 'Client Portfolio', desc: 'Active registered customer dossiers split by Company, Institution, and Private.' }
+          { title: 'Client Portfolio', desc: 'Active registered customer dossiers split by Company, Institution, and Private.' },
+          { title: 'Active Artisans', desc: 'Current registered workshop staff across all specialist roles.' }
         ]
       },
       {
         heading: 'Quick Action Shortcuts',
-        text: 'Managers can trigger key workflows with one click from the Workshop Hub: "+ New Job", "+ Log Material", "+ Record Cash Voucher", and "+ Issue Invoice".'
-      }
-    ]
-  },
-  {
-    id: 'ch4',
-    num: '04',
-    title: 'Inventory & Timber Logistics Management',
-    icon: Package,
-    badge: 'Materials',
-    summary: 'Tracking raw lumber species, joinery hardware, unit purchase costs in Le, and minimum reorder thresholds.',
-    content: [
-      {
-        heading: 'Timber & Consumables Classification',
-        bullets: [
-          { title: 'Hardwood & Sawn Timber', desc: 'Mahogany, Teak, Cedar, Iroko, Framing Timber, and Plywood boards.' },
-          { title: 'Joinery Hardware', desc: 'Ball-bearing hinges, drawer runners, locks, handles, structural screws, and dowels.' },
-          { title: 'Finishes & Chemicals', desc: 'Lacquers, sanding sealers, stains, wood glue, and thinners.' }
-        ]
-      },
-      {
-        heading: 'Job Material Consumption & Wastage Tracking',
-        text: 'When artisans pull timber from inventory for a project, materials are logged directly against the Job ID. The system deducts stock and tallies material costs against the client quote to determine true project margins.'
+        text: 'Managers can trigger key workflows with one click from the Workshop Hub: "Draft Proforma Invoice", "Official Documents & Vault", "Register Customer", "Register Employee", and "Initiate Job".'
       }
     ]
   },
@@ -238,31 +212,6 @@ export const CHAPTERS: ManualChapter[] = [
     ]
   },
   {
-    id: 'ch9',
-    num: '09',
-    title: 'Financial Accounting & Cash Flow Ledgers',
-    icon: DollarSign,
-    badge: 'Finance',
-    summary: 'Standardized Inwards revenue and Outwards expenditure categories in Sierra Leone Leones (Le).',
-    content: [
-      {
-        heading: 'Standardized Financial Categories',
-        table: {
-          headers: ['Inwards (Revenue) Categories', 'Outwards (Expenditure) Categories'],
-          rows: [
-            ['wood', 'Tools and generator'],
-            ['sofa', 'Utilities'],
-            ['Chair', 'Transportation'],
-            ['Bed', 'Material Purchase'],
-            ['Wood Construction', 'Tools and Maintenance'],
-            ['others', 'Cast'],
-            ['', 'others']
-          ]
-        }
-      }
-    ]
-  },
-  {
     id: 'ch10',
     num: '10',
     title: 'Human Resources & Artisan Staff Registry',
@@ -301,7 +250,7 @@ export const CHAPTERS: ManualChapter[] = [
       {
         heading: 'Backup & Recovery Hub',
         bullets: [
-          { title: 'Download System Backup (.JSON)', desc: 'Downloads a complete offline snapshot of all jobs, inventory, client ledgers, invoices, and employee records.' },
+          { title: 'Download System Backup (.JSON)', desc: 'Downloads a complete offline snapshot of all jobs, client ledgers, invoices, official documents, daily logs, and employee records.' },
           { title: 'Restore JSON File (.JSON)', desc: 'Uploads a previous backup file to restore or migrate database state.' },
           { title: 'Bring Back Cloud Data (Restore Till Today)', desc: 'Pulls the latest Firestore records to synchronize local browser state with the cloud database.' }
         ]
@@ -446,7 +395,7 @@ export default function UserManualModal({ isOpen, onClose }: UserManualModalProp
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search chapters, roles, invoices, ledger, inventory..."
+              placeholder="Search chapters, roles, invoices, jobs, clients..."
               className="w-full pl-9 pr-8 py-1.5 bg-white border border-slate-200 rounded-xl text-xs focus:border-amber-400 outline-hidden font-medium text-slate-800"
             />
             {searchQuery && (

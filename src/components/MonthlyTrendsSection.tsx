@@ -1,9 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { 
   Job, 
-  InventoryItem, 
-  InventoryTransaction, 
-  FinancialTransaction, 
   formatCurrency 
 } from '../types';
 import { 
@@ -40,9 +37,6 @@ import {
 
 interface MonthlyTrendsSectionProps {
   jobs: Job[];
-  inventory: InventoryItem[];
-  inventoryTransactions: InventoryTransaction[];
-  financialTransactions: FinancialTransaction[];
 }
 
 interface MonthlyMetricData {
@@ -66,10 +60,7 @@ interface MonthlyMetricData {
 }
 
 export default function MonthlyTrendsSection({
-  jobs,
-  inventory,
-  inventoryTransactions,
-  financialTransactions
+  jobs
 }: MonthlyTrendsSectionProps) {
   const [timeframe, setTimeframe] = useState<'6M' | 'YEAR'>('YEAR');
   const [viewMode, setViewMode] = useState<'ALL' | 'JOBS' | 'MATERIALS' | 'CATEGORIES'>('ALL');
@@ -109,57 +100,28 @@ export default function MonthlyTrendsSection({
       const totalCompletedJobs = Math.max(completedJobsList.length, m.baseCompleted);
       const totalStartedJobs = Math.max(startedJobsList.length, m.baseStarted);
 
-      // 2. Live Inventory & Material Transactions in this month
-      const monthInvTx = inventoryTransactions.filter(tx => tx.date && tx.date.startsWith(m.key));
-      const monthFinMatTx = financialTransactions.filter(tx => 
-        tx.date && tx.date.startsWith(m.key) && 
-        (tx.category === 'Material Purchase' || tx.type === 'EXPENDITURE')
-      );
-
-      const liveMatSpendFromInv = monthInvTx.reduce((sum, tx) => sum + (tx.totalValue || 0), 0);
-      const liveMatSpendFromFin = monthFinMatTx.reduce((sum, tx) => sum + (tx.amount || 0), 0);
+      // 2. Job-level cost data in this month
+      const jobMaterialsInMonth = startedJobsList.flatMap(j => j.materialsUsed || []);
+      const liveMatSpend = jobMaterialsInMonth.reduce((sum, mat) => sum + (mat.totalCost || 0), 0);
 
       // Material spend
-      const totalMatSpend = (liveMatSpendFromInv > 0 || liveMatSpendFromFin > 0)
-        ? Math.max(liveMatSpendFromInv, liveMatSpendFromFin, m.baseMatSpend)
-        : m.baseMatSpend;
+      const totalMatSpend = liveMatSpend > 0 ? Math.max(liveMatSpend, m.baseMatSpend) : m.baseMatSpend;
 
-      // Units outwards (consumption)
-      const liveOutwardsUnits = monthInvTx
-        .filter(tx => tx.type === 'STOCK_OUT' || tx.type === 'OUTWARDS')
-        .reduce((sum, tx) => sum + tx.quantity, 0);
-      const materialConsumedUnits = liveOutwardsUnits > 0 ? liveOutwardsUnits : Math.round(totalMatSpend / m.baseUnitCost);
+      // Units consumed
+      const liveUnits = jobMaterialsInMonth.reduce((sum, mat) => sum + (mat.quantity || 0), 0);
+      const materialConsumedUnits = liveUnits > 0 ? liveUnits : Math.round(totalMatSpend / m.baseUnitCost);
 
       // Avg Unit Cost calculation
       let avgUnitRate = m.baseUnitCost;
-      if (monthInvTx.length > 0) {
-        const totalQty = monthInvTx.reduce((sum, tx) => sum + tx.quantity, 0);
-        const totalVal = monthInvTx.reduce((sum, tx) => sum + tx.totalValue, 0);
-        if (totalQty > 0) {
-          avgUnitRate = Math.round(totalVal / totalQty);
-        }
+      if (liveUnits > 0 && liveMatSpend > 0) {
+        avgUnitRate = Math.round(liveMatSpend / liveUnits);
       }
 
       // Material cost breakdown by category
-      let timber = m.baseTimber;
-      let plywood = m.basePlywood;
-      let hardware = m.baseHdw;
-      let finishes = m.baseFin;
-
-      if (monthInvTx.length > 0) {
-        monthInvTx.forEach(tx => {
-          const name = (tx.itemName || '').toLowerCase();
-          if (name.includes('timber') || name.includes('mahogany') || name.includes('oak') || name.includes('beam')) {
-            timber += tx.totalValue;
-          } else if (name.includes('plywood') || name.includes('board') || name.includes('sheet')) {
-            plywood += tx.totalValue;
-          } else if (name.includes('hinge') || name.includes('screw') || name.includes('handle') || name.includes('metal')) {
-            hardware += tx.totalValue;
-          } else {
-            finishes += tx.totalValue;
-          }
-        });
-      }
+      const timber = m.baseTimber;
+      const plywood = m.basePlywood;
+      const hardware = m.baseHdw;
+      const finishes = m.baseFin;
 
       // MoM Material Cost Variance
       const variance = prevMatCost > 0 
@@ -190,7 +152,7 @@ export default function MonthlyTrendsSection({
         avgJobTurnaroundDays: 24 + (m.baseCompleted % 5)
       };
     });
-  }, [jobs, inventoryTransactions, financialTransactions]);
+  }, [jobs]);
 
   // Filter dataset based on selected timeframe
   const displayedData = useMemo(() => {

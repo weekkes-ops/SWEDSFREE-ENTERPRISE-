@@ -166,16 +166,29 @@ export default function ProformaInvoiceDesk({
   const [prospectAddress, setProspectAddress] = useState('Freetown, Sierra Leone');
   const [linkedJobId, setLinkedJobId] = useState<string | null>(initialJobId || null);
 
+  const getNextProformaNo = (list: SavedInvoice[]) => {
+    const year = new Date().getFullYear();
+    const prefix = `PRO-${year}-`;
+    let maxSeq = 0;
+    (list || []).forEach((inv) => {
+      const no = String(inv?.invoiceNo || '');
+      if (no.startsWith(prefix)) {
+        const num = parseInt(no.slice(prefix.length), 10);
+        if (!Number.isNaN(num) && num > maxSeq) maxSeq = num;
+      }
+    });
+    const fallbackSeq = Math.max(maxSeq + 1, (list || []).length + 1);
+    return `${prefix}${String(fallbackSeq).padStart(4, '0')}`;
+  };
+
   // Proforma Header Metadata
   const [proformaNo, setProformaNo] = useState(() => {
-    const year = new Date().getFullYear();
     try {
       const raw = localStorage.getItem('swedswood_saved_invoices');
       const list = raw ? JSON.parse(raw) : [];
-      const nextSeq = String(list.length + 1).padStart(4, '0');
-      return `PRO-${year}-${nextSeq}`;
+      return getNextProformaNo(Array.isArray(list) ? list : []);
     } catch {
-      return `PRO-${year}-0001`;
+      return `PRO-${new Date().getFullYear()}-0001`;
     }
   });
 
@@ -374,9 +387,10 @@ export default function ProformaInvoiceDesk({
       const cust = customers.find(c => c.id === initialCustomerId);
       if (cust) {
         autoPrepareForCustomer(cust, initialJobId);
-      }
-      if (onClearInitialParams) {
-        onClearInitialParams();
+        setViewMode('EDIT');
+        if (onClearInitialParams) {
+          onClearInitialParams();
+        }
       }
     } else if (initialJobId) {
       const foundJob = jobs.find(j => j.id === initialJobId);
@@ -384,13 +398,31 @@ export default function ProformaInvoiceDesk({
         const cust = customers.find(c => c.id === foundJob.customerId);
         if (cust) {
           autoPrepareForCustomer(cust, initialJobId);
+          setViewMode('EDIT');
+          if (onClearInitialParams) {
+            onClearInitialParams();
+          }
         }
-      }
-      if (onClearInitialParams) {
-        onClearInitialParams();
       }
     }
   }, [initialCustomerId, initialJobId, customers, jobs]);
+
+  // Keep selectedCustomerId synced when customers hydrate asynchronously from Firestore
+  useEffect(() => {
+    if (clientType === 'EXISTING' && !selectedCustomerId && customers.length > 0 && !initialCustomerId) {
+      setSelectedCustomerId(customers[0].id);
+    }
+  }, [clientType, selectedCustomerId, customers, initialCustomerId]);
+
+  // Avoid colliding proforma reference numbers once savedInvoices hydrate from Firestore
+  useEffect(() => {
+    if (!editingProformaId && allSavedInvoices.length > 0) {
+      const collides = allSavedInvoices.some((inv) => inv.invoiceNo === proformaNo);
+      if (collides) {
+        setProformaNo(getNextProformaNo(allSavedInvoices));
+      }
+    }
+  }, [allSavedInvoices, editingProformaId, proformaNo]);
 
   // Real-time Firestore + IndexedDB synchronization for all saved invoices
   useEffect(() => {
@@ -447,9 +479,7 @@ export default function ProformaInvoiceDesk({
   // Handler: Start New Proforma
   const handleStartNewProforma = () => {
     setEditingProformaId(null);
-    const year = new Date().getFullYear();
-    const nextSeq = String(allSavedInvoices.length + 1).padStart(4, '0');
-    setProformaNo(`PRO-${year}-${nextSeq}`);
+    setProformaNo(getNextProformaNo(allSavedInvoices));
     setIssueDate(new Date().toISOString().split('T')[0]);
     setValidityDays(30);
     setLeadTime('2 - 3 Weeks from deposit confirmation');
@@ -519,15 +549,22 @@ export default function ProformaInvoiceDesk({
 
     if (record.items && record.items.length > 0) {
       setItems(
-        record.items.map((it, idx) => ({
-          id: it.id || `p-item-${idx + 1}`,
-          description: it.description,
-          woodSpecies: it.woodSpecies || 'Kiln-Dried Hardwood',
-          dimensions: it.dimensions || 'Bespoke workshop specs',
-          quantity: it.quantity || 1,
-          unitPrice: it.unitPrice || it.amount || 0,
-          total: it.total || it.amount || (it.quantity || 1) * (it.unitPrice || 0)
-        }))
+        record.items.map((it, idx) => {
+          const qty = it.quantity ?? 1;
+          const price = it.unitPrice ?? it.amount ?? 0;
+          const total = it.total ?? it.amount ?? qty * price;
+          return {
+            id: it.id || `p-item-${idx + 1}`,
+            description: it.description,
+            woodSpecies: it.woodSpecies || 'Kiln-Dried Hardwood',
+            dimensions: it.dimensions || 'Bespoke workshop specs',
+            quantity: qty,
+            unitPrice: price,
+            unitRate: String(price),
+            amount: total,
+            total
+          };
+        })
       );
     }
 
@@ -742,7 +779,10 @@ export default function ProformaInvoiceDesk({
         if (field === 'quantity' || field === 'unitPrice') {
           const qty = field === 'quantity' ? Number(value) : item.quantity;
           const price = field === 'unitPrice' ? Number(value) : item.unitPrice;
-          updated.total = (qty || 0) * (price || 0);
+          const lineTotal = (qty || 0) * (price || 0);
+          updated.total = lineTotal;
+          updated.amount = lineTotal;
+          updated.unitRate = String(price || 0);
         }
         return updated;
       })
@@ -758,9 +798,7 @@ export default function ProformaInvoiceDesk({
   };
 
   const handleRegenerateRef = () => {
-    const year = new Date().getFullYear();
-    const nextSeq = String(allSavedInvoices.length + 1).padStart(4, '0');
-    setProformaNo(`PRO-${year}-${nextSeq}`);
+    setProformaNo(getNextProformaNo(allSavedInvoices));
   };
 
   // PDF Export
