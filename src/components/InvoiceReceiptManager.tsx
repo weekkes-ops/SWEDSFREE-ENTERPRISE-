@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo, FormEvent, ChangeEvent, KeyboardEvent } from 'react';
-import { Job, Customer, Employee, formatCurrency, JobPayment, FinancialCategory, SavedInvoice, SavedInvoiceItem, PaymentAuditLogEntry } from '../types';
+import { Job, Customer, Employee, formatCurrency, JobPayment, FinancialCategory, SavedInvoice, SavedInvoiceItem, PaymentAuditLogEntry, ArchivedReceipt } from '../types';
 import { subscribeToCollection, saveDocument, deleteDocument, saveBatchDocuments, applyPendingOpsToCollection, pendingOpsReady } from '../lib/firestoreService';
 import { idbGet, idbSet, idbRemove, saveLocalCollection, safeLocalStorageSet, safeLocalStorageRemove } from '../lib/localCacheDb';
 import { 
@@ -43,7 +43,11 @@ import {
   ArrowRight,
   ArrowLeft,
   FileSpreadsheet,
-  Mail
+  Mail,
+  Archive,
+  FileArchive,
+  RefreshCw,
+  Loader2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { jsPDF } from 'jspdf';
@@ -54,6 +58,20 @@ import ProformaInvoiceDesk from './ProformaInvoiceDesk';
 import EmailDispatchModal, { SYSTEM_EMAIL } from './EmailDispatchModal';
 import { printDocument } from '../utils/printHelper';
 import { showAppNotice } from '../utils/appDialog';
+import {
+  buildArchivedReceipt,
+  exportAllProformasAndReceiptsZip,
+  exportProformasCombinedPdf,
+  exportProformasCsv,
+  exportProformasZip,
+  exportReceiptsCombinedPdf,
+  exportReceiptsCsv,
+  exportReceiptsZip,
+  getReceiptArchiveId,
+  isProformaRecord,
+  mergeReceiptsWithArchive,
+  UnifiedReceiptRecord
+} from '../utils/archiveHelper';
 
 export interface CustomInvoiceItem {
   id: string;
@@ -114,6 +132,9 @@ interface InvoiceReceiptManagerProps {
   onDeleteJobPayment?: (jobId: string, paymentId: string) => void;
   onCreateJob?: (job: Omit<Job, 'id' | 'materialsUsed' | 'payments'>) => void;
   paymentAuditLogs?: PaymentAuditLogEntry[];
+  archivedReceipts?: ArchivedReceipt[];
+  onArchiveReceipt?: (record: ArchivedReceipt) => void;
+  onArchiveBatchReceipts?: (records: ArchivedReceipt[]) => Promise<void> | void;
   onGoBack?: () => void;
 }
 
@@ -132,6 +153,9 @@ export default function InvoiceReceiptManager({
   onDeleteJobPayment,
   onCreateJob,
   paymentAuditLogs = [],
+  archivedReceipts: archivedReceiptsProp,
+  onArchiveReceipt,
+  onArchiveBatchReceipts,
   onGoBack
 }: InvoiceReceiptManagerProps) {
   const isAuditor = currentUser?.role === 'Auditor';
@@ -435,47 +459,151 @@ export default function InvoiceReceiptManager({
 
   // Bulk Print & Export States
   const [isBulkModalOpen, setIsBulkModalOpen] = useState(false);
-  const [bulkActiveTab, setBulkActiveTab] = useState<'INVOICES' | 'RECEIPTS'>('INVOICES');
+  const [bulkActiveTab, setBulkActiveTab] = useState<'INVOICES' | 'PROFORMAS' | 'RECEIPTS'>('INVOICES');
   const [selectedBulkJobIds, setSelectedBulkJobIds] = useState<string[]>([]);
+  const [selectedBulkProformaIds, setSelectedBulkProformaIds] = useState<string[]>([]);
   const [selectedBulkReceiptIds, setSelectedBulkReceiptIds] = useState<string[]>([]);
-  const [bulkPrintTarget, setBulkPrintTarget] = useState<'INVOICES' | 'RECEIPTS' | null>(null);
+  const [bulkPrintTarget, setBulkPrintTarget] = useState<'INVOICES' | 'PROFORMAS' | 'RECEIPTS' | null>(null);
   const [bulkSearchTerm, setBulkSearchTerm] = useState('');
   const [bulkTemplate, setBulkTemplate] = useState<'SWEDS_WOOD' | 'MODERN'>('SWEDS_WOOD');
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
+  const [exportLabel, setExportLabel] = useState('');
 
-  // Flattened list of all individual payment receipts across all woodwork jobs
-  const allSystemReceipts = useMemo(() => {
-    const list: Array<{
-      id: string;
-      job: Job;
-      payment: JobPayment;
-      receiptNo: string;
-      customerName: string;
-      projectTitle: string;
-      amount: number;
-      date: string;
-      method: string;
-    }> = [];
+  // Archived Receipts Register state
+  const [receiptArchiveSearch, setReceiptArchiveSearch] = useState('');
+  const [receiptArchiveStatusFilter, setReceiptArchiveStatusFilter] = useState<'ALL' | 'Cleared' | 'Voided'>('ALL');
+  const [isSyncingReceiptArchive, setIsSyncingReceiptArchive] = useState(false);
+  const [localArchivedReceipts, setLocalArchivedReceipts] = useState<ArchivedReceipt[]>(() => {
+    try {
+      const raw = localStorage.getItem('swedswood_archived_receipts');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
 
-    jobs.forEach(job => {
-      (job.payments || []).forEach(p => {
-        list.push({
-          id: `${job.id}::${p.id}`,
-          job,
-          payment: p,
-          receiptNo: `REC-${p.id.toUpperCase()}`,
-          customerName: job.customerName,
-          projectTitle: job.title,
-          amount: p.amount,
-          date: p.date,
-          method: p.method
-        });
-      });
+  const effectiveArchivedReceipts = archivedReceiptsProp ?? localArchivedReceipts;
+
+  const persistReceiptArchive = (
+    job: Job,
+    payment: JobPayment,
+    options?: {
+      receiptNo?: string;
+      date?: string;
+      customerName?: string;
+      method?: string;
+      projectTitle?: string;
+      amount?: number;
+      companyName?: string;
+      companySub?: string;
+      acknowledgeText?: string;
+      receivedBy?: string;
+      logoUrl?: string;
+      isFullClearance?: boolean;
+      status?: 'Cleared' | 'Voided';
+      source?: ArchivedReceipt['source'];
+    }
+  ) => {
+    const customer = customers.find(c => c.id === job.customerId);
+    const archiveId = getReceiptArchiveId(job.id, payment.id);
+    const existing = effectiveArchivedReceipts.find(r => r.id === archiveId);
+    const record = buildArchivedReceipt(job, payment, customer, currentUser, {
+      ...options,
+      existingArchivedAt: existing?.archivedAt,
     });
 
-    return list;
-  }, [jobs]);
+    if (onArchiveReceipt) {
+      onArchiveReceipt(record);
+    } else {
+      setLocalArchivedReceipts(prev => {
+        const next = [record, ...prev.filter(r => r.id !== record.id)];
+        saveLocalCollection('swedswood_archived_receipts', next);
+        return next;
+      });
+      void saveDocument('archivedReceipts', record);
+    }
+    return record;
+  };
+
+  // Permanently archived Proforma Invoices subset
+  const proformaRecords = useMemo(
+    () => savedInvoices.filter(isProformaRecord),
+    [savedInvoices]
+  );
+
+  // Merged list of all payment receipts (live job payments + permanently archived/voided/full-clearance snapshots)
+  const allSystemReceipts: UnifiedReceiptRecord[] = useMemo(
+    () => mergeReceiptsWithArchive(effectiveArchivedReceipts, jobs, customers),
+    [effectiveArchivedReceipts, jobs, customers]
+  );
+
+  const unarchivedReceiptsCount = useMemo(
+    () => allSystemReceipts.filter(r => !r.isArchivedInCloud).length,
+    [allSystemReceipts]
+  );
+
+  const filteredArchivedReceiptsList = useMemo(() => {
+    const q = receiptArchiveSearch.trim().toLowerCase();
+    return allSystemReceipts.filter(r => {
+      const matchesStatus = receiptArchiveStatusFilter === 'ALL' || r.status === receiptArchiveStatusFilter;
+      if (!matchesStatus) return false;
+      if (!q) return true;
+      return (
+        r.receiptNo.toLowerCase().includes(q) ||
+        r.customerName.toLowerCase().includes(q) ||
+        r.projectTitle.toLowerCase().includes(q) ||
+        r.method.toLowerCase().includes(q) ||
+        (r.note || '').toLowerCase().includes(q) ||
+        r.date.toLowerCase().includes(q)
+      );
+    });
+  }, [allSystemReceipts, receiptArchiveSearch, receiptArchiveStatusFilter]);
+
+  // Explicit user-triggered sync to backfill historical job payments into Cloud Firestore archive
+  const handleSyncAndArchiveAllReceipts = async () => {
+    const pending = allSystemReceipts.filter(r => !r.isArchivedInCloud);
+    if (pending.length === 0) {
+      setSaveToast('All receipts are already permanently archived!');
+      setTimeout(() => setSaveToast(null), 3000);
+      return;
+    }
+    try {
+      setIsSyncingReceiptArchive(true);
+      const recordsToArchive = pending.map(item => {
+        const cust = customers.find(c => c.id === item.job.customerId);
+        return buildArchivedReceipt(item.job, item.payment, cust, currentUser, {
+          receiptNo: item.receiptNo,
+          status: item.status,
+          source: 'ARCHIVE_SYNC',
+        });
+      });
+
+      if (onArchiveBatchReceipts) {
+        await onArchiveBatchReceipts(recordsToArchive);
+      } else {
+        setLocalArchivedReceipts(prev => {
+          const byId = new Map<string, ArchivedReceipt>();
+          prev.forEach(r => { if (r?.id) byId.set(r.id, r); });
+          recordsToArchive.forEach(r => byId.set(r.id, r));
+          const next = Array.from(byId.values());
+          saveLocalCollection('swedswood_archived_receipts', next);
+          return next;
+        });
+        await saveBatchDocuments('archivedReceipts', recordsToArchive);
+      }
+
+      setSaveToast(`Archived ${recordsToArchive.length} receipt${recordsToArchive.length === 1 ? '' : 's'} to permanent Cloud & local storage!`);
+      setTimeout(() => setSaveToast(null), 4000);
+    } catch (err) {
+      console.error('Failed to sync archived receipts:', err);
+      showAppNotice('Could not finish archiving receipts to the cloud. They remain queued locally.', 'error', 'Archive Sync Notice');
+    } finally {
+      setIsSyncingReceiptArchive(false);
+    }
+  };
 
   // PDF Preview Modes: 'VIEW' (A4 mockup) or 'EDIT' (Interactive inputs)
   const [invoicePdfMode, setInvoicePdfMode] = useState<'VIEW' | 'EDIT'>('VIEW');
@@ -761,6 +889,14 @@ export default function InvoiceReceiptManager({
         job: updatedJob,
         payment: fullPaymentRecord
       });
+      persistReceiptArchive(updatedJob, fullPaymentRecord, {
+        isFullClearance: true,
+        status: 'Cleared',
+        source: 'FULL_CLEARANCE',
+        companyName: receiptCompany,
+        companySub: receiptCompanySub,
+        logoUrl: invoiceLogoUrl,
+      });
     } else {
       fullPaymentRecord = {
         id: `FULL-REC-${job.id.toUpperCase()}`,
@@ -775,6 +911,14 @@ export default function InvoiceReceiptManager({
       setActiveReceipt({
         job: job,
         payment: fullPaymentRecord
+      });
+      persistReceiptArchive(job, fullPaymentRecord, {
+        isFullClearance: true,
+        status: 'Cleared',
+        source: 'FULL_CLEARANCE',
+        companyName: receiptCompany,
+        companySub: receiptCompanySub,
+        logoUrl: invoiceLogoUrl,
       });
     }
     setReceiptPdfMode('VIEW');
@@ -830,6 +974,13 @@ export default function InvoiceReceiptManager({
       onUpdateJob(updatedJob);
     }
     saveDocument('jobs', updatedJob);
+    persistReceiptArchive(updatedJob, newPayment, {
+      status: 'Cleared',
+      source: 'CUSTOM_RECEIPT',
+      companyName: receiptCompany,
+      companySub: receiptCompanySub,
+      logoUrl: invoiceLogoUrl,
+    });
 
     setIsInvoiceModalOpen(false);
     setActiveInvoice(null);
@@ -1682,6 +1833,19 @@ export default function InvoiceReceiptManager({
 
   const handleDownloadSingleReceiptPdf = async () => {
     if (!activeReceipt) return;
+    persistReceiptArchive(activeReceipt.job, activeReceipt.payment, {
+      receiptNo: receiptNo || undefined,
+      date: receiptDate || undefined,
+      customerName: receiptCustomer || undefined,
+      method: receiptMethod || undefined,
+      projectTitle: receiptProject || undefined,
+      amount: receiptAmount || undefined,
+      companyName: receiptCompany,
+      companySub: receiptCompanySub,
+      acknowledgeText: receiptAcknowledge,
+      receivedBy: receiptReceivedBy,
+      logoUrl: invoiceLogoUrl,
+    });
     const logoDataUrl = await getLogoDataUrl(invoiceLogoUrl);
     const doc = new jsPDF({
       orientation: 'portrait',
@@ -1708,6 +1872,40 @@ export default function InvoiceReceiptManager({
     );
     const cleanCust = (receiptCustomer || 'Customer').replace(/[^a-zA-Z0-9]/g, '_');
     doc.save(`Receipt_${receiptNo || activeReceipt.payment.id}_${cleanCust}.pdf`);
+  };
+
+  const handleDownloadArchivedReceiptPdf = async (rec: UnifiedReceiptRecord) => {
+    try {
+      const logoDataUrl = await getLogoDataUrl(rec.archivedRecord?.logoUrl || invoiceLogoUrl);
+      const doc = new jsPDF({
+        orientation: 'portrait',
+        unit: 'mm',
+        format: 'a4'
+      });
+      const customer = customers.find(c => c.id === rec.job.customerId);
+      buildReceiptPdfContent(
+        doc,
+        rec.job,
+        rec.payment,
+        customer,
+        undefined,
+        rec.receiptNo,
+        rec.date,
+        rec.customerName,
+        rec.method,
+        rec.projectTitle,
+        rec.amount,
+        rec.archivedRecord?.acknowledgeText,
+        rec.archivedRecord?.companyName || receiptCompany || 'SWEDS WOOD ENTERPRISE',
+        rec.archivedRecord?.companySub || receiptCompanySub,
+        logoDataUrl
+      );
+      const cleanCust = (rec.customerName || 'Customer').replace(/[^a-zA-Z0-9]/g, '_');
+      doc.save(`Receipt_${rec.receiptNo}_${cleanCust}.pdf`);
+    } catch (err) {
+      console.error('Error downloading archived receipt PDF:', err);
+      showAppNotice('Could not generate the receipt PDF. Please try again.', 'error', 'Download Error');
+    }
   };
 
   // ==========================================
@@ -1750,6 +1948,19 @@ export default function InvoiceReceiptManager({
 
   const handleOpenActiveReceiptEmailModal = () => {
     if (!activeReceipt) return;
+    persistReceiptArchive(activeReceipt.job, activeReceipt.payment, {
+      receiptNo: receiptNo || undefined,
+      date: receiptDate || undefined,
+      customerName: receiptCustomer || undefined,
+      method: receiptMethod || undefined,
+      projectTitle: receiptProject || undefined,
+      amount: receiptAmount || undefined,
+      companyName: receiptCompany,
+      companySub: receiptCompanySub,
+      acknowledgeText: receiptAcknowledge,
+      receivedBy: receiptReceivedBy,
+      logoUrl: invoiceLogoUrl,
+    });
     const cust = customers.find(c => c.id === activeReceipt.job.customerId);
     const totalPaidSoFar = activeReceipt.job.payments.reduce((s, p) => s + p.amount, 0);
     const balRemaining = Math.max(0, activeReceipt.job.quoteAmount - totalPaidSoFar);
@@ -1940,72 +2151,156 @@ export default function InvoiceReceiptManager({
     }, 300);
   };
 
-  const handleBulkReceiptPdfExport = async () => {
-    if (selectedBulkReceiptIds.length === 0) return;
+  const handleBulkPrintProformas = () => {
+    if (selectedBulkProformaIds.length === 0) {
+      setSaveToast("Please select at least one proforma invoice to print.");
+      setTimeout(() => setSaveToast(null), 3500);
+      return;
+    }
+    setIsBulkModalOpen(false);
+    setBulkPrintTarget('PROFORMAS');
+    setTimeout(() => {
+      printDocument('bulk-proformas');
+    }, 300);
+  };
+
+  const handleBulkProformaZipExport = async () => {
+    const selected = proformaRecords.filter(p => selectedBulkProformaIds.includes(p.id));
+    const targets = selected.length > 0 ? selected : proformaRecords;
+    if (targets.length === 0) {
+      showAppNotice('No archived proforma invoices found to export.', 'info', 'Archive Empty');
+      return;
+    }
     setIsExporting(true);
     setExportProgress(0);
-
+    setExportLabel(`Packaging ${targets.length} Proforma PDF${targets.length === 1 ? '' : 's'} into ZIP...`);
     try {
-      const zip = new JSZip();
-      const selectedReceipts = allSystemReceipts.filter(r => selectedBulkReceiptIds.includes(r.id));
-      const logoDataUrl = await getLogoDataUrl(invoiceLogoUrl);
+      await exportProformasZip(targets, invoiceLogoUrl, currentUser, (pct) => setExportProgress(pct));
+      setSaveToast(`Downloaded ZIP with ${targets.length} proforma invoice${targets.length === 1 ? '' : 's'}!`);
+      setTimeout(() => setSaveToast(null), 4000);
+    } catch (error) {
+      console.error('Bulk proforma ZIP failed:', error);
+      showAppNotice('Could not create the bulk proforma ZIP archive. Please try again.', 'error', 'Bulk Export Error');
+    } finally {
+      setIsExporting(false);
+      setExportProgress(0);
+      setExportLabel('');
+    }
+  };
 
-      let count = 0;
-      for (const item of selectedReceipts) {
-        const doc = new jsPDF({
-          orientation: 'portrait',
-          unit: 'mm',
-          format: 'a4'
-        });
+  const handleBulkProformaCombinedPdfExport = async () => {
+    const selected = proformaRecords.filter(p => selectedBulkProformaIds.includes(p.id));
+    const targets = selected.length > 0 ? selected : proformaRecords;
+    if (targets.length === 0) {
+      showAppNotice('No archived proforma invoices found to merge.', 'info', 'Archive Empty');
+      return;
+    }
+    setIsExporting(true);
+    setExportProgress(0);
+    setExportLabel(`Merging ${targets.length} Proforma${targets.length === 1 ? '' : 's'} into combined PDF...`);
+    try {
+      await exportProformasCombinedPdf(targets, invoiceLogoUrl, currentUser, (pct) => setExportProgress(pct));
+      setSaveToast(`Downloaded combined PDF with ${targets.length} proforma invoice${targets.length === 1 ? '' : 's'}!`);
+      setTimeout(() => setSaveToast(null), 4000);
+    } catch (error) {
+      console.error('Bulk proforma combined PDF failed:', error);
+      showAppNotice('Could not create the combined proforma PDF. Please try again.', 'error', 'Bulk Export Error');
+    } finally {
+      setIsExporting(false);
+      setExportProgress(0);
+      setExportLabel('');
+    }
+  };
 
-        const customer = customers.find(c => c.id === item.job.customerId);
-
-        buildReceiptPdfContent(
-          doc,
-          item.job,
-          item.payment,
-          customer,
-          undefined,
-          item.receiptNo,
-          item.date,
-          item.customerName,
-          item.method,
-          item.projectTitle,
-          item.amount,
-          undefined,
-          invoiceCompany || "SWEDS WOOD ENTERPRISE",
-          undefined,
-          logoDataUrl
-        );
-
-        const pdfArrayBuffer = doc.output('arraybuffer');
-        const cleanCustomer = item.customerName.replace(/[^a-zA-Z0-9]/g, '_');
-        const filename = `Receipt_${item.receiptNo}_${cleanCustomer}.pdf`;
-        zip.file(filename, pdfArrayBuffer);
-
-        count++;
-        setExportProgress(Math.round((count / selectedReceipts.length) * 100));
-        await new Promise(resolve => setTimeout(resolve, 50));
-      }
-
-      const content = await zip.generateAsync({ type: 'blob' });
-      const url = URL.createObjectURL(content);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `SwedsWood_Bulk_Receipts_${new Date().toISOString().split('T')[0]}.zip`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-
-      setIsBulkModalOpen(false);
-      setSelectedBulkReceiptIds([]);
+  const handleBulkReceiptPdfExport = async () => {
+    const selected = allSystemReceipts.filter(r => selectedBulkReceiptIds.includes(r.id));
+    const targets = selected.length > 0 ? selected : allSystemReceipts;
+    if (targets.length === 0) {
+      showAppNotice('No receipts found to export.', 'info', 'Archive Empty');
+      return;
+    }
+    setIsExporting(true);
+    setExportProgress(0);
+    setExportLabel(`Packaging ${targets.length} Receipt PDF${targets.length === 1 ? '' : 's'} into ZIP...`);
+    try {
+      await exportReceiptsZip(
+        targets,
+        customers,
+        invoiceLogoUrl,
+        invoiceCompany || 'SWEDS WOOD ENTERPRISE',
+        (pct) => setExportProgress(pct)
+      );
+      setSaveToast(`Downloaded ZIP with ${targets.length} receipt${targets.length === 1 ? '' : 's'}!`);
+      setTimeout(() => setSaveToast(null), 4000);
     } catch (error) {
       console.error("Bulk receipt export failed:", error);
       showAppNotice("Something went wrong during bulk receipt export. Please try again.", 'error', 'Bulk Export Error');
     } finally {
       setIsExporting(false);
       setExportProgress(0);
+      setExportLabel('');
+    }
+  };
+
+  const handleBulkReceiptCombinedPdfExport = async () => {
+    const selected = allSystemReceipts.filter(r => selectedBulkReceiptIds.includes(r.id));
+    const targets = selected.length > 0 ? selected : allSystemReceipts;
+    if (targets.length === 0) {
+      showAppNotice('No receipts found to merge.', 'info', 'Archive Empty');
+      return;
+    }
+    setIsExporting(true);
+    setExportProgress(0);
+    setExportLabel(`Merging ${targets.length} Receipt${targets.length === 1 ? '' : 's'} into combined PDF...`);
+    try {
+      await exportReceiptsCombinedPdf(
+        targets,
+        customers,
+        invoiceLogoUrl,
+        invoiceCompany || 'SWEDS WOOD ENTERPRISE',
+        (pct) => setExportProgress(pct)
+      );
+      setSaveToast(`Downloaded combined PDF with ${targets.length} receipt${targets.length === 1 ? '' : 's'}!`);
+      setTimeout(() => setSaveToast(null), 4000);
+    } catch (error) {
+      console.error("Bulk receipt combined PDF failed:", error);
+      showAppNotice("Could not create the combined receipts PDF. Please try again.", 'error', 'Bulk Export Error');
+    } finally {
+      setIsExporting(false);
+      setExportProgress(0);
+      setExportLabel('');
+    }
+  };
+
+  const handleDownloadCompleteArchiveZip = async () => {
+    if (proformaRecords.length === 0 && allSystemReceipts.length === 0) {
+      showAppNotice('No archived proforma invoices or receipts are available yet.', 'info', 'Archive Empty');
+      return;
+    }
+    setIsExporting(true);
+    setExportProgress(0);
+    setExportLabel(
+      `Building complete archive (${proformaRecords.length} Proformas + ${allSystemReceipts.length} Receipts)...`
+    );
+    try {
+      await exportAllProformasAndReceiptsZip(
+        proformaRecords,
+        allSystemReceipts,
+        customers,
+        invoiceLogoUrl,
+        invoiceCompany || 'SWEDS WOOD ENTERPRISE',
+        currentUser,
+        (pct) => setExportProgress(pct)
+      );
+      setSaveToast('Complete Proformas & Receipts ZIP archive downloaded!');
+      setTimeout(() => setSaveToast(null), 4500);
+    } catch (error) {
+      console.error('Complete archive export failed:', error);
+      showAppNotice('Failed to build the complete archive ZIP. Please try again.', 'error', 'Archive Export Error');
+    } finally {
+      setIsExporting(false);
+      setExportProgress(0);
+      setExportLabel('');
     }
   };
 
@@ -2142,21 +2437,24 @@ export default function InvoiceReceiptManager({
 
           <button
             onClick={() => {
+              setSelectedBulkJobIds(jobs.map(j => j.id));
+              setSelectedBulkProformaIds(proformaRecords.map(p => p.id));
+              setSelectedBulkReceiptIds(allSystemReceipts.map(r => r.id));
               if (subTab === 'RECEIPT') {
                 setBulkActiveTab('RECEIPTS');
-                setSelectedBulkReceiptIds(allSystemReceipts.map(r => r.id));
+              } else if (subTab === 'PROFORMA') {
+                setBulkActiveTab('PROFORMAS');
               } else {
                 setBulkActiveTab('INVOICES');
-                setSelectedBulkJobIds(jobs.map(j => j.id));
               }
               setBulkTemplate(invoiceTemplate);
               setIsBulkModalOpen(true);
             }}
             className="flex items-center gap-1.5 px-3.5 py-2 bg-wood-950 hover:bg-wood-900 text-white rounded-xl text-xs font-black uppercase transition shadow-xs cursor-pointer"
-            title="Bulk print or export multiple invoices and receipts"
+            title="View archive hub & bulk print or download Proformas, Receipts, and Invoices"
           >
-            <Printer className="w-4 h-4 text-amber-400" />
-            <span>Bulk Print & Export</span>
+            <FileArchive className="w-4 h-4 text-amber-400" />
+            <span>Archive & Bulk Export</span>
           </button>
 
           <button
@@ -3672,6 +3970,203 @@ export default function InvoiceReceiptManager({
           )}
         </div>
       </div>
+      )}
+
+      {/* ==========================================
+         PERMANENT RECEIPT ARCHIVE REGISTER (Inside Receipt Desk)
+         ========================================== */}
+      {subTab === 'RECEIPT' && (
+        <div className="bg-white rounded-2xl border border-emerald-200/80 shadow-xs overflow-hidden no-print">
+          <div className="p-4 sm:p-5 bg-gradient-to-r from-emerald-950 via-slate-900 to-emerald-950 text-white flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 bg-emerald-500/20 text-emerald-300 rounded-xl border border-emerald-400/30 shrink-0">
+                <Archive className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-black uppercase tracking-wider flex flex-wrap items-center gap-2">
+                  <span>Permanent Receipts Archive</span>
+                  <span className="px-2 py-0.5 bg-emerald-500/25 text-emerald-200 text-[10px] font-mono rounded-full border border-emerald-400/30">
+                    {allSystemReceipts.length} Total
+                  </span>
+                  {unarchivedReceiptsCount > 0 && (
+                    <span className="px-2 py-0.5 bg-amber-400/20 text-amber-200 text-[10px] font-bold rounded-full border border-amber-400/30">
+                      {unarchivedReceiptsCount} Pending Cloud Sync
+                    </span>
+                  )}
+                </h3>
+                <p className="text-[11px] text-emerald-100/80 mt-0.5">
+                  Every recorded, cleared, issued, or voided receipt is permanently saved here so you can view and bulk download at any time.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {unarchivedReceiptsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSyncAndArchiveAllReceipts}
+                  disabled={isSyncingReceiptArchive}
+                  className="px-3 py-2 bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer shadow-sm"
+                >
+                  {isSyncingReceiptArchive ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  )}
+                  <span>Sync & Archive All ({unarchivedReceiptsCount})</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkActiveTab('RECEIPTS');
+                  setSelectedBulkProformaIds(proformaRecords.map(p => p.id));
+                  setSelectedBulkReceiptIds(allSystemReceipts.map(r => r.id));
+                  setIsBulkModalOpen(true);
+                }}
+                disabled={allSystemReceipts.length === 0}
+                className="px-3.5 py-2 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer shadow-sm"
+              >
+                <FileArchive className="w-3.5 h-3.5" />
+                <span>Bulk Download Receipts</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => exportReceiptsCsv(filteredArchivedReceiptsList)}
+                disabled={filteredArchivedReceiptsList.length === 0}
+                className="px-3 py-2 bg-white/10 hover:bg-white/20 disabled:opacity-50 text-white border border-white/20 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>CSV</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Search & Status Filter */}
+          <div className="p-4 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/70">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Search receipt #, client, project, method, or date..."
+                value={receiptArchiveSearch}
+                onChange={(e) => setReceiptArchiveSearch(e.target.value)}
+                className="w-full pl-9 pr-8 py-2 text-xs bg-white border border-gray-200 rounded-xl focus:border-emerald-500 outline-none font-medium text-gray-800"
+              />
+              {receiptArchiveSearch && (
+                <button
+                  type="button"
+                  onClick={() => setReceiptArchiveSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              {(['ALL', 'Cleared', 'Voided'] as const).map(st => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setReceiptArchiveStatusFilter(st)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    receiptArchiveStatusFilter === st
+                      ? 'bg-emerald-950 text-emerald-300 shadow-xs'
+                      : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-100'
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Archive Table */}
+          {filteredArchivedReceiptsList.length === 0 ? (
+            <div className="p-10 text-center text-xs text-gray-500">
+              No archived receipts match your current filter.
+            </div>
+          ) : (
+            <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-gray-50 border-b border-gray-200 sticky top-0 z-10 text-[10px] uppercase tracking-wider text-gray-500 font-black">
+                  <tr>
+                    <th className="px-4 py-3">Receipt #</th>
+                    <th className="px-4 py-3">Date</th>
+                    <th className="px-4 py-3">Client / Project</th>
+                    <th className="px-4 py-3">Method</th>
+                    <th className="px-4 py-3 text-right">Amount</th>
+                    <th className="px-4 py-3 text-center">Archive Status</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {filteredArchivedReceiptsList.map((rec) => (
+                    <tr key={rec.archiveId} className="hover:bg-emerald-50/40 transition">
+                      <td className="px-4 py-3 font-mono font-black text-emerald-950 whitespace-nowrap">
+                        {rec.receiptNo}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-gray-600 whitespace-nowrap">
+                        {rec.date}
+                      </td>
+                      <td className="px-4 py-3 min-w-[200px]">
+                        <p className="font-bold text-gray-900">{rec.customerName}</p>
+                        <p className="text-[11px] text-gray-500 truncate max-w-[260px]">{rec.projectTitle}</p>
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span className="px-2 py-0.5 bg-gray-100 text-gray-700 rounded-md font-bold text-[10px]">
+                          {rec.method}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono font-black text-emerald-800 whitespace-nowrap">
+                        {formatCurrency(rec.amount, 0)}
+                      </td>
+                      <td className="px-4 py-3 text-center whitespace-nowrap">
+                        <div className="flex flex-col items-center gap-0.5">
+                          <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
+                            rec.status === 'Voided'
+                              ? 'bg-red-100 text-red-700 border border-red-200'
+                              : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          }`}>
+                            {rec.status}
+                          </span>
+                          <span className={`text-[9px] font-bold ${rec.isArchivedInCloud ? 'text-emerald-600' : 'text-amber-600'}`}>
+                            {rec.isArchivedInCloud ? 'Saved in Cloud' : 'Sync Pending'}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveReceipt({ job: rec.job, payment: rec.payment });
+                              setReceiptPdfMode('VIEW');
+                            }}
+                            className="px-2.5 py-1.5 bg-gray-100 hover:bg-wood-950 hover:text-white text-gray-700 rounded-lg font-bold text-[11px] flex items-center gap-1 cursor-pointer transition"
+                            title="View Receipt"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>View</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadArchivedReceiptPdf(rec)}
+                            className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-600 hover:text-white text-emerald-800 rounded-lg font-bold text-[11px] flex items-center gap-1 cursor-pointer transition"
+                            title="Download PDF"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>PDF</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       )}
 
       {/* ==========================================
@@ -5472,32 +5967,72 @@ export default function InvoiceReceiptManager({
                 </button>
               </div>
 
+              {/* One-Click Complete Archive Download Banner */}
+              <div className="mt-3 p-3 bg-gradient-to-r from-wood-950 via-slate-900 to-emerald-950 text-white rounded-xl border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div>
+                  <p className="text-[11px] font-black uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                    <Archive className="w-3.5 h-3.5" />
+                    <span>Complete Proforma & Receipt Archive</span>
+                  </p>
+                  <p className="text-[10px] text-slate-300">
+                    Download all <strong>{proformaRecords.length}</strong> proformas + <strong>{allSystemReceipts.length}</strong> receipts together (individual PDFs, combined PDFs, CSV indexes & JSON backup).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDownloadCompleteArchiveZip}
+                  disabled={isExporting || (proformaRecords.length === 0 && allSystemReceipts.length === 0)}
+                  className="shrink-0 px-3.5 py-2 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 rounded-xl text-[11px] font-black uppercase flex items-center gap-1.5 cursor-pointer shadow-md"
+                >
+                  <FileArchive className="w-4 h-4" />
+                  <span>Download All ZIP</span>
+                </button>
+              </div>
+
               {/* Mode Switcher Tabs */}
-              <div className="flex items-center gap-2 pt-4">
+              <div className="flex flex-wrap items-center gap-2 pt-3">
                 <button
                   type="button"
                   onClick={() => setBulkActiveTab('INVOICES')}
-                  className={`flex-1 py-2 px-3 rounded-xl text-xs font-black uppercase flex items-center justify-center gap-2 transition cursor-pointer border ${
+                  className={`flex-1 min-w-[130px] py-2 px-3 rounded-xl text-xs font-black uppercase flex items-center justify-center gap-1.5 transition cursor-pointer border ${
                     bulkActiveTab === 'INVOICES'
                       ? 'bg-wood-950 text-white border-wood-900 shadow-xs'
                       : 'bg-gray-50 hover:bg-gray-100 text-gray-600 border-gray-200'
                   }`}
                 >
                   <FileText className="w-4 h-4 text-amber-400" />
-                  <span>Bulk Invoices ({jobs.length})</span>
+                  <span>Invoices ({jobs.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBulkActiveTab('PROFORMAS');
+                    if (selectedBulkProformaIds.length === 0 && proformaRecords.length > 0) {
+                      setSelectedBulkProformaIds(proformaRecords.map(p => p.id));
+                    }
+                  }}
+                  className={`flex-1 min-w-[130px] py-2 px-3 rounded-xl text-xs font-black uppercase flex items-center justify-center gap-1.5 transition cursor-pointer border ${
+                    bulkActiveTab === 'PROFORMAS'
+                      ? 'bg-amber-950 text-white border-amber-800 shadow-xs'
+                      : 'bg-gray-50 hover:bg-gray-100 text-gray-600 border-gray-200'
+                  }`}
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-amber-400" />
+                  <span>Proformas ({proformaRecords.length})</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setBulkActiveTab('RECEIPTS')}
-                  className={`flex-1 py-2 px-3 rounded-xl text-xs font-black uppercase flex items-center justify-center gap-2 transition cursor-pointer border ${
+                  className={`flex-1 min-w-[130px] py-2 px-3 rounded-xl text-xs font-black uppercase flex items-center justify-center gap-1.5 transition cursor-pointer border ${
                     bulkActiveTab === 'RECEIPTS'
                       ? 'bg-emerald-950 text-white border-emerald-900 shadow-xs'
                       : 'bg-gray-50 hover:bg-gray-100 text-gray-600 border-gray-200'
                   }`}
                 >
                   <Receipt className="w-4 h-4 text-emerald-400" />
-                  <span>Bulk Receipts ({allSystemReceipts.length})</span>
+                  <span>Receipts ({allSystemReceipts.length})</span>
                 </button>
               </div>
 
@@ -5623,11 +6158,113 @@ export default function InvoiceReceiptManager({
                       )}
                     </div>
                   </>
+                ) : bulkActiveTab === 'PROFORMAS' ? (
+                  <>
+                    {/* PROFORMAS TAB */}
+                    <div className="space-y-1">
+                      <label className="text-[9px] text-gray-400 font-black uppercase tracking-wider block">Search Archived Proformas</label>
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-2.5" />
+                        <input
+                          type="text"
+                          placeholder="Search by proforma #, client, company, or scope..."
+                          value={bulkSearchTerm}
+                          onChange={(e) => setBulkSearchTerm(e.target.value)}
+                          className="w-full pl-8 pr-3 py-1.5 text-xs bg-gray-50 border border-gray-200 focus:border-amber-400 focus:bg-white rounded-xl outline-hidden font-medium text-gray-800"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between text-xs bg-amber-50/70 p-3 rounded-xl border border-amber-200/80">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-bold text-amber-950 font-mono">{selectedBulkProformaIds.length}</span>
+                        <span className="text-gray-600 font-semibold">of {proformaRecords.length} archived proforma invoices selected</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedBulkProformaIds(proformaRecords.map(p => p.id))}
+                          className="px-2.5 py-1 bg-white hover:bg-gray-50 text-[10px] text-amber-950 border border-amber-200 rounded-lg font-bold transition uppercase cursor-pointer"
+                        >
+                          Select All
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedBulkProformaIds([])}
+                          className="px-2.5 py-1 bg-white hover:bg-gray-50 text-[10px] text-red-700 border border-gray-200 rounded-lg font-bold transition uppercase cursor-pointer"
+                        >
+                          Deselect All
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="border border-gray-150 rounded-2xl overflow-hidden max-h-[260px] overflow-y-auto divide-y divide-gray-100 bg-slate-50/35">
+                      {proformaRecords.filter(p => {
+                        const searchStr = `${p.invoiceNo} ${p.customerName} ${p.customerCompany || ''} ${p.projectTitle || ''}`.toLowerCase();
+                        return searchStr.includes(bulkSearchTerm.toLowerCase());
+                      }).length === 0 ? (
+                        <div className="text-center py-8 text-gray-400 text-xs font-bold">
+                          No archived proforma invoices found yet.
+                        </div>
+                      ) : (
+                        proformaRecords
+                          .filter(p => {
+                            const searchStr = `${p.invoiceNo} ${p.customerName} ${p.customerCompany || ''} ${p.projectTitle || ''}`.toLowerCase();
+                            return searchStr.includes(bulkSearchTerm.toLowerCase());
+                          })
+                          .map(proforma => {
+                            const isChecked = selectedBulkProformaIds.includes(proforma.id);
+                            return (
+                              <div
+                                key={proforma.id}
+                                onClick={() => {
+                                  if (isChecked) {
+                                    setSelectedBulkProformaIds(selectedBulkProformaIds.filter(id => id !== proforma.id));
+                                  } else {
+                                    setSelectedBulkProformaIds([...selectedBulkProformaIds, proforma.id]);
+                                  }
+                                }}
+                                className="p-3 hover:bg-amber-50/50 transition flex items-center justify-between cursor-pointer text-xs"
+                              >
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <button type="button" className="text-amber-800 transition shrink-0">
+                                    {isChecked ? (
+                                      <CheckSquare className="w-5 h-5 text-amber-700 fill-amber-50" />
+                                    ) : (
+                                      <Square className="w-5 h-5 text-gray-300" />
+                                    )}
+                                  </button>
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-2">
+                                      <span className="font-mono font-black text-wood-950 text-xs">{proforma.invoiceNo}</span>
+                                      <span className="text-[9px] px-1.5 py-0.2 bg-amber-100 text-amber-900 font-bold rounded uppercase">
+                                        {proforma.status}
+                                      </span>
+                                    </div>
+                                    <p className="text-[10px] text-gray-500 font-semibold mt-0.5 truncate">
+                                      Client: <strong className="text-gray-800">{proforma.customerName}</strong> &bull; {proforma.projectTitle || 'Custom Woodwork'}
+                                    </p>
+                                  </div>
+                                </div>
+                                <div className="text-right shrink-0 ml-2">
+                                  <div className="font-mono font-bold text-wood-950 text-xs">
+                                    {formatCurrency(proforma.subtotal || 0, 0)}
+                                  </div>
+                                  <span className="text-[9px] text-gray-400 font-mono">
+                                    {proforma.date}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })
+                      )}
+                    </div>
+                  </>
                 ) : (
                   <>
                     {/* RECEIPTS TAB */}
                     <div className="space-y-1">
-                      <label className="text-[9px] text-gray-400 font-black uppercase tracking-wider block">Search Receipts</label>
+                      <label className="text-[9px] text-gray-400 font-black uppercase tracking-wider block">Search Archived Receipts</label>
                       <div className="relative">
                         <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-2.5" />
                         <input
@@ -5702,11 +6339,21 @@ export default function InvoiceReceiptManager({
                                     )}
                                   </button>
                                   <div>
-                                    <div className="flex items-center gap-2">
+                                    <div className="flex flex-wrap items-center gap-1.5">
                                       <span className="font-mono font-black text-emerald-950 text-xs">{receipt.receiptNo}</span>
                                       <span className="text-[9px] px-1.5 py-0.2 bg-emerald-100 text-emerald-800 font-bold rounded">
                                         {receipt.method}
                                       </span>
+                                      {receipt.status === 'Voided' && (
+                                        <span className="text-[9px] px-1.5 py-0.2 bg-red-100 text-red-700 font-black rounded uppercase">
+                                          Voided
+                                        </span>
+                                      )}
+                                      {receipt.isArchivedInCloud && (
+                                        <span className="text-[9px] px-1.5 py-0.2 bg-slate-100 text-emerald-700 font-bold rounded">
+                                          Archived
+                                        </span>
+                                      )}
                                     </div>
                                     <p className="text-[10px] text-gray-500 font-semibold mt-0.5">
                                       Client: <strong className="text-gray-800">{receipt.customerName}</strong> &bull; {receipt.projectTitle}
@@ -5737,8 +6384,8 @@ export default function InvoiceReceiptManager({
                 <div className="absolute inset-0 bg-white/95 backdrop-blur-xs flex flex-col items-center justify-center p-6 z-10 space-y-4">
                   <div className="w-12 h-12 border-4 border-wood-950 border-t-amber-500 rounded-full animate-spin" />
                   <div className="text-center">
-                    <h4 className="text-xs font-black text-gray-800 uppercase tracking-wider">Generating PDF Dossiers...</h4>
-                    <p className="text-[10px] text-gray-500 font-bold mt-1">Compressing documents & packing ZIP archive.</p>
+                    <h4 className="text-xs font-black text-gray-800 uppercase tracking-wider">Generating PDF Archive...</h4>
+                    <p className="text-[10px] text-gray-500 font-bold mt-1">{exportLabel || 'Compressing documents & packing ZIP archive.'}</p>
                   </div>
                   <div className="w-full max-w-xs bg-gray-100 rounded-full h-2 overflow-hidden border border-gray-200">
                     <div 
@@ -5793,28 +6440,108 @@ export default function InvoiceReceiptManager({
                         <span>Print Bulk Invoices ({selectedBulkJobIds.length})</span>
                       </button>
                     </>
+                  ) : bulkActiveTab === 'PROFORMAS' ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targets = selectedBulkProformaIds.length > 0
+                            ? proformaRecords.filter(p => selectedBulkProformaIds.includes(p.id))
+                            : proformaRecords;
+                          if (targets.length === 0) return;
+                          exportProformasCsv(targets);
+                        }}
+                        disabled={proformaRecords.length === 0}
+                        className="px-3 py-2.5 rounded-xl text-xs font-bold uppercase flex items-center gap-1 transition cursor-pointer border bg-white hover:bg-gray-50 text-gray-700 border-gray-300 disabled:opacity-50"
+                        title="Export CSV index of proformas"
+                      >
+                        <Download className="w-3.5 h-3.5 text-amber-600" />
+                        <span>CSV</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleBulkProformaCombinedPdfExport}
+                        disabled={proformaRecords.length === 0 || isExporting}
+                        className="px-3 py-2.5 rounded-xl text-xs font-black uppercase flex items-center gap-1.5 transition cursor-pointer border bg-blue-50 hover:bg-blue-100 text-blue-900 border-blue-200 disabled:opacity-50"
+                        title="Download all selected proformas merged into one multi-page PDF"
+                      >
+                        <FileText className="w-4 h-4 text-blue-600" />
+                        <span>Combined PDF</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleBulkProformaZipExport}
+                        disabled={proformaRecords.length === 0 || isExporting}
+                        className="px-3.5 py-2.5 rounded-xl text-xs font-black uppercase flex items-center gap-1.5 transition cursor-pointer border bg-white hover:bg-gray-50 text-gray-800 border-gray-300 shadow-2xs disabled:opacity-50"
+                        title="Download selected proformas as a single ZIP of PDF files"
+                      >
+                        <FileDown className="w-4 h-4 text-amber-600" />
+                        <span>ZIP ({selectedBulkProformaIds.length > 0 ? selectedBulkProformaIds.length : proformaRecords.length})</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleBulkPrintProformas}
+                        disabled={selectedBulkProformaIds.length === 0 || isExporting}
+                        className={`px-4 py-2.5 rounded-xl text-xs font-black uppercase flex items-center gap-1.5 transition cursor-pointer shadow-md ${
+                          selectedBulkProformaIds.length === 0
+                            ? 'bg-gray-150 text-gray-400 cursor-not-allowed border border-gray-200 shadow-none'
+                            : 'bg-amber-900 hover:bg-amber-800 text-white'
+                        }`}
+                        title="Print selected proforma invoices directly"
+                      >
+                        <Printer className="w-4 h-4 text-amber-300" />
+                        <span>Print ({selectedBulkProformaIds.length})</span>
+                      </button>
+                    </>
                   ) : (
                     <>
                       <button
                         type="button"
+                        onClick={() => {
+                          const targets = selectedBulkReceiptIds.length > 0
+                            ? allSystemReceipts.filter(r => selectedBulkReceiptIds.includes(r.id))
+                            : allSystemReceipts;
+                          if (targets.length === 0) return;
+                          exportReceiptsCsv(targets);
+                        }}
+                        disabled={allSystemReceipts.length === 0}
+                        className="px-3 py-2.5 rounded-xl text-xs font-bold uppercase flex items-center gap-1 transition cursor-pointer border bg-white hover:bg-gray-50 text-gray-700 border-gray-300 disabled:opacity-50"
+                        title="Export CSV index of receipts"
+                      >
+                        <Download className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>CSV</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleBulkReceiptCombinedPdfExport}
+                        disabled={allSystemReceipts.length === 0 || isExporting}
+                        className="px-3 py-2.5 rounded-xl text-xs font-black uppercase flex items-center gap-1.5 transition cursor-pointer border bg-blue-50 hover:bg-blue-100 text-blue-900 border-blue-200 disabled:opacity-50"
+                        title="Download all selected receipts merged into one multi-page PDF"
+                      >
+                        <FileText className="w-4 h-4 text-blue-600" />
+                        <span>Combined PDF</span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={handleBulkReceiptPdfExport}
-                        disabled={selectedBulkReceiptIds.length === 0 || isExporting}
-                        className={`px-3.5 py-2.5 rounded-xl text-xs font-black uppercase flex items-center gap-1.5 transition cursor-pointer border ${
-                          selectedBulkReceiptIds.length === 0
-                            ? 'bg-gray-100 text-gray-400 cursor-not-allowed border-gray-200'
-                            : 'bg-white hover:bg-gray-50 text-gray-800 border-gray-300 shadow-2xs'
-                        }`}
+                        disabled={allSystemReceipts.length === 0 || isExporting}
+                        className="px-3.5 py-2.5 rounded-xl text-xs font-black uppercase flex items-center gap-1.5 transition cursor-pointer border bg-white hover:bg-gray-50 text-gray-800 border-gray-300 shadow-2xs disabled:opacity-50"
                         title="Download selected receipts as a single ZIP of PDF files"
                       >
                         <FileDown className="w-4 h-4 text-emerald-600" />
-                        <span>Export ZIP ({selectedBulkReceiptIds.length})</span>
+                        <span>ZIP ({selectedBulkReceiptIds.length > 0 ? selectedBulkReceiptIds.length : allSystemReceipts.length})</span>
                       </button>
 
                       <button
                         type="button"
                         onClick={handleBulkPrintReceipts}
                         disabled={selectedBulkReceiptIds.length === 0 || isExporting}
-                        className={`px-5 py-2.5 rounded-xl text-xs font-black uppercase flex items-center gap-2 transition cursor-pointer shadow-md ${
+                        className={`px-4 py-2.5 rounded-xl text-xs font-black uppercase flex items-center gap-1.5 transition cursor-pointer shadow-md ${
                           selectedBulkReceiptIds.length === 0
                             ? 'bg-gray-150 text-gray-400 cursor-not-allowed border border-gray-200 shadow-none'
                             : 'bg-emerald-900 hover:bg-emerald-800 text-white'
@@ -5822,7 +6549,7 @@ export default function InvoiceReceiptManager({
                         title="Print selected receipts directly (each formatted on its own page with official letterhead)"
                       >
                         <Printer className="w-4 h-4 text-emerald-400" />
-                        <span>Print Bulk Receipts ({selectedBulkReceiptIds.length})</span>
+                        <span>Print ({selectedBulkReceiptIds.length})</span>
                       </button>
                     </>
                   )}
@@ -5843,16 +6570,22 @@ export default function InvoiceReceiptManager({
           {/* Top screen control toolbar (Hidden on printout) */}
           <div className="sticky top-0 z-50 bg-slate-900 text-white p-4 shadow-xl flex items-center justify-between no-print">
             <div className="flex items-center gap-3">
-              <span className={`p-2 rounded-xl ${bulkPrintTarget === 'INVOICES' ? 'bg-amber-500/20 text-amber-400' : 'bg-emerald-500/20 text-emerald-400'}`}>
+              <span className={`p-2 rounded-xl ${bulkPrintTarget === 'INVOICES' ? 'bg-amber-500/20 text-amber-400' : bulkPrintTarget === 'PROFORMAS' ? 'bg-amber-400/25 text-amber-300' : 'bg-emerald-500/20 text-emerald-400'}`}>
                 <Printer className="w-5 h-5" />
               </span>
               <div>
                 <h4 className="font-display font-black text-sm uppercase tracking-wider text-white">
-                  {bulkPrintTarget === 'INVOICES' ? 'Bulk Invoices Print Preview' : 'Bulk Receipts Print Preview'}
+                  {bulkPrintTarget === 'INVOICES'
+                    ? 'Bulk Invoices Print Preview'
+                    : bulkPrintTarget === 'PROFORMAS'
+                    ? 'Bulk Proforma Invoices Print Preview'
+                    : 'Bulk Receipts Print Preview'}
                 </h4>
                 <p className="text-[11px] text-gray-300">
                   {bulkPrintTarget === 'INVOICES'
                     ? `${selectedBulkJobIds.length} Invoices ready. Each invoice starts at the top of a new page with zero watermarks.`
+                    : bulkPrintTarget === 'PROFORMAS'
+                    ? `${selectedBulkProformaIds.length} Proforma Invoices ready. Each quotation starts at the top of a new page.`
                     : `${selectedBulkReceiptIds.length} Receipts ready. Each receipt starts at the top of a new page with official clearance seal.`}
                 </p>
               </div>
@@ -5861,11 +6594,19 @@ export default function InvoiceReceiptManager({
             <div className="flex items-center gap-3">
               <button
                 type="button"
-                onClick={() => printDocument(bulkPrintTarget === 'RECEIPTS' ? 'bulk-receipts' : 'bulk-invoices')}
+                onClick={() =>
+                  printDocument(
+                    bulkPrintTarget === 'RECEIPTS'
+                      ? 'bulk-receipts'
+                      : bulkPrintTarget === 'PROFORMAS'
+                      ? 'bulk-proformas'
+                      : 'bulk-invoices'
+                  )
+                }
                 className={`px-5 py-2.5 rounded-xl text-xs font-black uppercase flex items-center gap-2 transition cursor-pointer shadow-lg active:scale-95 ${
-                  bulkPrintTarget === 'INVOICES'
-                    ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
-                    : 'bg-emerald-400 hover:bg-emerald-300 text-slate-950'
+                  bulkPrintTarget === 'RECEIPTS'
+                    ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950'
+                    : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
                 }`}
               >
                 <Printer className="w-4 h-4" />
@@ -6025,6 +6766,104 @@ export default function InvoiceReceiptManager({
                         </div>
                       </div>
 
+                    </div>
+                  );
+                })
+            )}
+
+            {bulkPrintTarget === 'PROFORMAS' && (
+              proformaRecords
+                .filter(p => selectedBulkProformaIds.includes(p.id))
+                .map((proforma, idx, arr) => {
+                  const sub = proforma.subtotal || 0;
+                  const discAmt = Math.round(sub * ((proforma.discountPercent || 0) / 100));
+                  const afterDisc = sub - discAmt;
+                  const taxAmt = Math.round(afterDisc * ((proforma.taxPercent || 0) / 100));
+                  const grandTotal = afterDisc + taxAmt;
+                  const depPct = proforma.depositPercent !== undefined ? proforma.depositPercent : 50;
+                  const depAmt = Math.round(grandTotal * (depPct / 100));
+
+                  return (
+                    <div
+                      key={proforma.id}
+                      className="bulk-page-item bg-white text-slate-900 font-sans antialiased p-8 sm:p-10 border border-gray-200 rounded-xl shadow-xl max-w-4xl mx-auto print:!p-0 print:!m-0 print:!border-none print:!shadow-none print:!rounded-none print:!max-w-none space-y-5"
+                      style={{
+                        pageBreakAfter: idx < arr.length - 1 ? 'always' : 'auto',
+                        breakAfter: idx < arr.length - 1 ? 'page' : 'auto'
+                      }}
+                    >
+                      <div className="flex items-start justify-between border-b-2 border-wood-950 pb-4">
+                        <div className="flex items-center gap-3">
+                          <img src={proforma.logoUrl || invoiceLogoUrl || '/logo.svg'} alt="Sweds Wood Enterprise" className="w-12 h-12 object-contain shrink-0" />
+                          <div>
+                            <h1 className="font-black text-xl text-wood-950 uppercase tracking-tight">Sweds Wood Enterprise</h1>
+                            <p className="text-[11px] text-gray-500">2 Swed Free Avenue, Sussex • Tel: +232 76 442590</p>
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <span className="inline-block px-2.5 py-0.5 bg-amber-400 text-slate-950 text-[10px] font-black uppercase rounded">Proforma Invoice</span>
+                          <p className="font-mono font-black text-sm text-wood-950 mt-1">{proforma.invoiceNo}</p>
+                          <p className="text-[11px] text-gray-500 font-mono">Date: {proforma.date}</p>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-4 text-xs bg-slate-50 p-3.5 rounded-lg border border-gray-200">
+                        <div>
+                          <span className="text-[10px] font-black uppercase text-gray-400 block">Prepared For</span>
+                          <p className="font-bold text-gray-900">{proforma.customerName}</p>
+                          {proforma.customerCompany && <p className="text-gray-600">{proforma.customerCompany}</p>}
+                          {proforma.customerPhone && <p className="font-mono text-gray-500">{proforma.customerPhone}</p>}
+                        </div>
+                        <div className="text-right">
+                          <span className="text-[10px] font-black uppercase text-gray-400 block">Project Scope</span>
+                          <p className="font-bold text-gray-900">{proforma.projectTitle || 'Custom Woodwork Commission'}</p>
+                          {proforma.validUntil && <p className="text-[11px] text-amber-800 font-semibold">Valid Until: {proforma.validUntil}</p>}
+                          <p className="text-[10px] text-gray-500 uppercase font-bold">Status: {proforma.status}</p>
+                        </div>
+                      </div>
+
+                      <div className="border border-gray-300 rounded-lg overflow-hidden">
+                        <table className="w-full text-xs border-collapse">
+                          <thead className="bg-wood-950 text-white uppercase text-[10px]">
+                            <tr>
+                              <th className="p-2 text-center w-10">#</th>
+                              <th className="p-2 text-left">Description</th>
+                              <th className="p-2 text-center w-14">Qty</th>
+                              <th className="p-2 text-right w-28">Unit Price</th>
+                              <th className="p-2 text-right w-28">Total</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-gray-200">
+                            {(proforma.items || []).map((it, i) => (
+                              <tr key={it.id || i}>
+                                <td className="p-2 text-center font-mono text-gray-500">{i + 1}</td>
+                                <td className="p-2 font-semibold text-gray-900">
+                                  <div>{it.description}</div>
+                                  {it.woodSpecies && <div className="text-[10px] text-gray-500">{it.woodSpecies}</div>}
+                                </td>
+                                <td className="p-2 text-center font-mono">{it.quantity || 1}</td>
+                                <td className="p-2 text-right font-mono">{formatCurrency(it.unitPrice || 0, 0)}</td>
+                                <td className="p-2 text-right font-mono font-bold">{formatCurrency(it.total || it.amount || 0, 0)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row justify-between gap-4 pt-2 border-t border-gray-200 text-xs">
+                        <div className="text-[11px] text-gray-600 space-y-1 max-w-md">
+                          <p><strong>Terms:</strong> {proforma.paymentTerms || proforma.terms || '50% Advance Deposit, 50% on Delivery'}</p>
+                          <p><strong>Lead Time:</strong> {proforma.leadTime || '2 - 3 Weeks from deposit confirmation'}</p>
+                          <p className="font-mono text-[10px] text-gray-500">UBA Bank • B-BAN: 540810160001602 • SWIFT: UNAFSLFRXXX</p>
+                        </div>
+                        <div className="w-full sm:w-64 space-y-1 bg-slate-50 p-3 rounded-lg border border-gray-200">
+                          <div className="flex justify-between"><span>Subtotal:</span><span className="font-mono font-bold">{formatCurrency(sub, 0)}</span></div>
+                          {discAmt > 0 && <div className="flex justify-between text-red-700"><span>Discount ({proforma.discountPercent}%):</span><span className="font-mono">-{formatCurrency(discAmt, 0)}</span></div>}
+                          {taxAmt > 0 && <div className="flex justify-between"><span>Tax ({proforma.taxPercent}%):</span><span className="font-mono">{formatCurrency(taxAmt, 0)}</span></div>}
+                          <div className="flex justify-between border-t border-gray-300 pt-1 text-sm font-black"><span>Total:</span><span className="font-mono">{formatCurrency(grandTotal, 0)}</span></div>
+                          <div className="flex justify-between text-amber-900 font-bold text-[11px]"><span>{depPct}% Advance:</span><span className="font-mono">{formatCurrency(depAmt, 0)}</span></div>
+                        </div>
+                      </div>
                     </div>
                   );
                 })

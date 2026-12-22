@@ -4,6 +4,7 @@ export type PrintDocumentType =
   | 'proforma'
   | 'bulk-invoices'
   | 'bulk-receipts'
+  | 'bulk-proformas'
   | 'report'
   | 'dashboard'
   | 'documents'

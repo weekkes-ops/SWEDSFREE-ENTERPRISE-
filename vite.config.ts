@@ -7,7 +7,7 @@ export default defineConfig(() => {
   return {
     plugins: [react(), tailwindcss()],
     optimizeDeps: {
-      include: ['firebase/app', 'firebase/firestore'],
+      include: ['firebase/app', 'firebase/auth'],
     },
     resolve: {
       alias: {

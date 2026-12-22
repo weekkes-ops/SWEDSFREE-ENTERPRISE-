@@ -401,21 +401,27 @@ button.bg-wood-700:hover {
     overflow: visible !important;
   }
 
-  /* 4. BULK INVOICES / RECEIPTS MODE */
+  /* 4. BULK INVOICES / RECEIPTS / PROFORMAS MODE */
   html[data-print-mode="bulk-invoices"] #bulk-print-area,
   html[data-print-mode="bulk-invoices"] #bulk-print-area *,
   html[data-print-mode="bulk-receipts"] #bulk-print-area,
   html[data-print-mode="bulk-receipts"] #bulk-print-area *,
+  html[data-print-mode="bulk-proformas"] #bulk-print-area,
+  html[data-print-mode="bulk-proformas"] #bulk-print-area *,
   body[data-print-mode="bulk-invoices"] #bulk-print-area,
   body[data-print-mode="bulk-invoices"] #bulk-print-area *,
   body[data-print-mode="bulk-receipts"] #bulk-print-area,
-  body[data-print-mode="bulk-receipts"] #bulk-print-area * {
+  body[data-print-mode="bulk-receipts"] #bulk-print-area *,
+  body[data-print-mode="bulk-proformas"] #bulk-print-area,
+  body[data-print-mode="bulk-proformas"] #bulk-print-area * {
     visibility: visible !important;
   }
   html[data-print-mode="bulk-invoices"] #bulk-print-area,
   html[data-print-mode="bulk-receipts"] #bulk-print-area,
+  html[data-print-mode="bulk-proformas"] #bulk-print-area,
   body[data-print-mode="bulk-invoices"] #bulk-print-area,
-  body[data-print-mode="bulk-receipts"] #bulk-print-area {
+  body[data-print-mode="bulk-receipts"] #bulk-print-area,
+  body[data-print-mode="bulk-proformas"] #bulk-print-area {
     display: block !important;
     height: auto !important;
     max-height: none !important;

@@ -1,17 +1,5 @@
-import { 
-  collection, 
-  doc, 
-  setDoc,
-  updateDoc,
-  deleteDoc, 
-  onSnapshot, 
-  writeBatch,
-  getDocs,
-  getDocFromServer,
-  enableNetwork
-} from 'firebase/firestore';
-import { db, FIREBASE_API_KEY } from './firebase';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth, authFetch } from './firebase';
 import { idbGet, idbRemove, idbSet, safeLocalStorageRemove, safeLocalStorageSet } from './localCacheDb';
 
 export enum OperationType {
@@ -43,6 +31,8 @@ export interface FirestoreErrorInfo {
 export interface FirestoreSyncErrorState {
   hasError: boolean;
   isQuotaExceeded: boolean;
+  needsAuth?: boolean;
+  signedInEmail?: string | null;
   message: string;
   code?: string;
   lastFailedCollection?: string;
@@ -59,11 +49,18 @@ export interface PendingCloudOp {
   updatedAt: number;
 }
 
-export const FIRESTORE_QUOTA_UPGRADE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`;
+export const FIRESTORE_QUOTA_UPGRADE_URL = '';
 
 const PENDING_OPS_STORAGE_KEY = 'swedsfree_pending_cloud_ops';
 let pendingOpsMap: Map<string, PendingCloudOp> = new Map();
 const statusListeners = new Set<(status: FirestoreSyncErrorState) => void>();
+
+interface CollectionSubscriber {
+  onData: (items: any[]) => void;
+  onError?: (err: Error) => void;
+}
+const collectionSubscribers = new Map<string, Set<CollectionSubscriber>>();
+const collectionServerCache = new Map<string, any[]>();
 
 function loadPendingOpsFromStorage() {
   try {
@@ -97,7 +94,7 @@ function persistPendingOpsToStorage() {
       if (!savedFull) {
         const compact = list.map((entry) => ({
           ...entry,
-          item: entry.item ? { id: entry.item.id } : undefined
+          item: entry.item ? { id: entry.item.id } : undefined,
         }));
         safeLocalStorageSet(PENDING_OPS_STORAGE_KEY, JSON.stringify(compact));
       }
@@ -112,6 +109,8 @@ loadPendingOpsFromStorage();
 let syncStatusState: FirestoreSyncErrorState = {
   hasError: false,
   isQuotaExceeded: false,
+  needsAuth: false,
+  signedInEmail: null,
   message: '',
   pendingCount: pendingOpsMap.size,
 };
@@ -170,64 +169,12 @@ export function subscribeToFirestoreStatus(
   };
 }
 
-const WRITE_TIMEOUT_MS = 6000;
-
-function withWriteTimeout<T>(promise: Promise<T>, label: string, ms: number = WRITE_TIMEOUT_MS): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      const err: any = new Error(`CLOUD_WRITE_TIMEOUT: ${label} did not confirm within ${Math.round(ms / 1000)}s`);
-      err.code = 'cloud-write-timeout';
-      reject(err);
-    }, ms);
-
-    promise.then(
-      (val) => {
-        clearTimeout(timer);
-        resolve(val);
-      },
-      (err) => {
-        clearTimeout(timer);
-        reject(err);
-      }
-    );
-  });
+function isBrowserOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
-function isQuotaError(error: unknown): boolean {
-  const code = (error as any)?.code ? String((error as any).code).toLowerCase() : '';
-  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-  return (
-    code.includes('resource-exhausted') ||
-    msg.includes('resource_exhausted') ||
-    msg.includes('resource-exhausted') ||
-    msg.includes('quota exceeded') ||
-    msg.includes('quota limit exceeded')
-  );
-}
-
-function isWriteTimeoutError(error: unknown): boolean {
-  const code = (error as any)?.code ? String((error as any).code).toLowerCase() : '';
-  const msg = error instanceof Error ? error.message : String(error);
-  return code === 'cloud-write-timeout' || msg.includes('CLOUD_WRITE_TIMEOUT');
-}
-
-function isOversizedDocError(error: unknown, payload?: unknown): boolean {
-  const code = (error as any)?.code ? String((error as any).code).toLowerCase() : '';
-  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-  if (
-    code.includes('invalid-argument') ||
-    msg.includes('longer than 1048') ||
-    msg.includes('exceeds the maximum allowed size') ||
-    msg.includes('property') && msg.includes('is longer than')
-  ) {
-    return true;
-  }
-  if (payload !== undefined) {
-    try {
-      if (JSON.stringify(payload).length > 980_000) return true;
-    } catch {}
-  }
-  return false;
+function isSignedIn(): boolean {
+  return Boolean(auth.currentUser);
 }
 
 function queuePendingOp(op: 'save' | 'delete', collectionName: string, id: string, item?: any) {
@@ -265,11 +212,13 @@ function clearPendingOpsForCollection(collectionName: string) {
   }
 }
 
-function recordFirestoreSuccess() {
-  if (syncStatusState.hasError || syncStatusState.isQuotaExceeded) {
+function recordCloudSuccess() {
+  if (syncStatusState.hasError || syncStatusState.isQuotaExceeded || syncStatusState.needsAuth) {
     syncStatusState = {
       hasError: false,
       isQuotaExceeded: false,
+      needsAuth: false,
+      signedInEmail: auth.currentUser?.email || null,
       message: '',
       pendingCount: pendingOpsMap.size,
     };
@@ -277,24 +226,33 @@ function recordFirestoreSuccess() {
   notifyStatusListeners();
 }
 
-function recordFirestoreFailure(error: unknown, collectionName: string) {
-  const quota = isQuotaError(error);
-  const timedOut = isWriteTimeoutError(error);
-  const oversized = isOversizedDocError(error);
+function recordNeedsAuth() {
+  syncStatusState = {
+    hasError: false,
+    isQuotaExceeded: false,
+    needsAuth: true,
+    signedInEmail: null,
+    message: 'Sign in with Google to sync records with the Cloud PostgreSQL database.',
+    code: 'auth/not-signed-in',
+    pendingCount: pendingOpsMap.size,
+  };
+  notifyStatusListeners();
+}
+
+function recordCloudFailure(error: unknown, collectionName: string) {
   const rawMsg = error instanceof Error ? error.message : String(error);
-  const code = (error as any)?.code ? String((error as any).code) : undefined;
-  const friendlyMsg = oversized
-    ? `A file in ${collectionName} exceeds Firestore's 1 MB document limit. It is saved safely on this computer (IndexedDB), while smaller records continue syncing.`
-    : quota
-      ? 'Firestore daily write quota exceeded. Changes are saved safely on this computer and queued until the daily quota resets (midnight Pacific Time) or the database plan is upgraded.'
-      : timedOut
-        ? 'Cloud Firestore write did not complete in time (the free-tier daily write quota is likely still exceeded or the connection stalled). Your changes are saved safely on this computer and queued for upload.'
-        : `Cloud save failed (${collectionName}): ${rawMsg}`;
+  const code = (error as { code?: string })?.code;
+  if (code === 'auth/not-signed-in' || rawMsg.toLowerCase().includes('unauthorized') || rawMsg.includes('must be signed in')) {
+    recordNeedsAuth();
+    return;
+  }
 
   syncStatusState = {
     hasError: true,
-    isQuotaExceeded: !oversized && (quota || timedOut),
-    message: friendlyMsg,
+    isQuotaExceeded: false,
+    needsAuth: false,
+    signedInEmail: auth.currentUser?.email || null,
+    message: `Cloud save failed (${collectionName}): ${rawMsg}`,
     code,
     lastFailedCollection: collectionName,
     lastFailedAt: new Date().toLocaleTimeString(),
@@ -302,6 +260,25 @@ function recordFirestoreFailure(error: unknown, collectionName: string) {
   };
   notifyStatusListeners();
 }
+
+function sanitizePayload<T>(data: T): T {
+  if (data === null || data === undefined) return data;
+  if (Array.isArray(data)) {
+    return data.map(sanitizePayload) as unknown as T;
+  }
+  if (typeof data === 'object') {
+    const cleaned: Record<string, any> = {};
+    for (const [key, value] of Object.entries(data)) {
+      if (value !== undefined) {
+        cleaned[key] = sanitizePayload(value);
+      }
+    }
+    return cleaned as T;
+  }
+  return data;
+}
+
+export const sanitizeForFirestore = sanitizePayload;
 
 export function applyPendingOpsToCollection<T extends { id: string }>(
   collectionName: string,
@@ -326,12 +303,139 @@ export function applyPendingOpsToCollection<T extends { id: string }>(
   return Array.from(itemsById.values());
 }
 
-export function isFirestoreAvailable(): boolean {
-  try {
-    return Boolean(db && typeof (db as any).app === 'object');
-  } catch {
-    return false;
+function notifyCollectionSubscribers(collectionName: string) {
+  const subs = collectionSubscribers.get(collectionName);
+  if (!subs || subs.size === 0) return;
+  const cached = collectionServerCache.get(collectionName);
+  if (!cached) return;
+  const merged = applyPendingOpsToCollection(collectionName, cached);
+  subs.forEach((sub) => {
+    try {
+      sub.onData(merged);
+    } catch {
+      // Ignore subscriber errors
+    }
+  });
+}
+
+function updateServerCacheItem(collectionName: string, item: { id: string }) {
+  const existing = collectionServerCache.get(collectionName);
+  if (!existing) return;
+  const id = String(item.id);
+  const idx = existing.findIndex((entry) => entry && String(entry.id) === id);
+  const next = [...existing];
+  if (idx >= 0) {
+    next[idx] = item;
+  } else {
+    next.push(item);
   }
+  collectionServerCache.set(collectionName, next);
+}
+
+function removeServerCacheIds(collectionName: string, ids: string[]) {
+  const existing = collectionServerCache.get(collectionName);
+  if (!existing) return;
+  const removeSet = new Set(ids.map(String));
+  collectionServerCache.set(
+    collectionName,
+    existing.filter((entry) => entry && !removeSet.has(String(entry.id)))
+  );
+}
+
+async function parseErrorResponse(res: Response, fallback: string): Promise<string> {
+  try {
+    const body = await res.json();
+    if (body && typeof body.error === 'string' && body.error.trim()) {
+      return body.error;
+    }
+  } catch {
+    // Ignore non-JSON body
+  }
+  return `${fallback} (HTTP ${res.status})`;
+}
+
+async function refreshCollectionFromServer(collectionName: string): Promise<void> {
+  if (!isSignedIn() || isBrowserOffline()) return;
+  const subs = collectionSubscribers.get(collectionName);
+  if (!subs || subs.size === 0) return;
+
+  try {
+    const res = await authFetch(`/api/collections/${encodeURIComponent(collectionName)}`);
+    if (!res.ok) {
+      if (res.status === 401) {
+        recordNeedsAuth();
+        return;
+      }
+      const msg = await parseErrorResponse(res, `Failed to load ${collectionName}`);
+      const err = new Error(msg);
+      subs.forEach((sub) => sub.onError?.(err));
+      return;
+    }
+    const data = await res.json();
+    const items = Array.isArray(data?.items) ? data.items : [];
+    collectionServerCache.set(collectionName, items);
+    const merged = applyPendingOpsToCollection(collectionName, items);
+    subs.forEach((sub) => sub.onData(merged));
+    if (syncStatusState.hasError && !syncStatusState.isQuotaExceeded) {
+      recordCloudSuccess();
+    }
+  } catch (err: any) {
+    const code = err?.code;
+    if (code === 'auth/not-signed-in') {
+      recordNeedsAuth();
+      return;
+    }
+    subs.forEach((sub) => sub.onError?.(err instanceof Error ? err : new Error(String(err))));
+  }
+}
+
+export async function refreshAllActiveCollections(): Promise<void> {
+  const names = Array.from(collectionSubscribers.keys());
+  await Promise.all(names.map((name) => refreshCollectionFromServer(name)));
+}
+
+let lastFocusRefreshAt = 0;
+if (typeof window !== 'undefined') {
+  window.addEventListener('focus', () => {
+    if (!isSignedIn() || isBrowserOffline()) return;
+    const now = Date.now();
+    if (now - lastFocusRefreshAt < 10_000) return;
+    lastFocusRefreshAt = now;
+    void refreshAllActiveCollections();
+  });
+
+  // Track Google Auth state and auto-sync PostgreSQL when user signs in
+  onAuthStateChanged(auth, async (user) => {
+    if (user) {
+      syncStatusState = {
+        ...syncStatusState,
+        needsAuth: false,
+        signedInEmail: user.email || null,
+        hasError: false,
+        message: '',
+        pendingCount: pendingOpsMap.size,
+      };
+      notifyStatusListeners();
+
+      if (!isBrowserOffline()) {
+        try {
+          await authFetch('/api/auth/me');
+        } catch {
+          // Will surface on collection requests if needed
+        }
+        if (pendingOpsMap.size > 0) {
+          await flushPendingCloudOps();
+        }
+        await refreshAllActiveCollections();
+      }
+    } else {
+      recordNeedsAuth();
+    }
+  });
+}
+
+export function isFirestoreAvailable(): boolean {
+  return typeof fetch === 'function';
 }
 
 export function handleFirestoreError(
@@ -339,249 +443,140 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): FirestoreErrorInfo {
-  let localUser: { id?: string; email?: string } | null = null;
-  try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('swedsfree_current_user') : null;
-    if (raw) localUser = JSON.parse(raw);
-  } catch {}
-
   const errMessage = error instanceof Error ? error.message : String(error);
   const errInfo: FirestoreErrorInfo = {
     error: errMessage,
     authInfo: {
-      userId: localUser?.id || null,
-      email: localUser?.email || null,
-      emailVerified: null,
-      isAnonymous: null,
+      userId: auth.currentUser?.uid || null,
+      email: auth.currentUser?.email || null,
+      emailVerified: auth.currentUser?.emailVerified ?? null,
+      isAnonymous: auth.currentUser?.isAnonymous ?? null,
       tenantId: null,
-      providerInfo: []
+      providerInfo: [],
     },
     operationType,
-    path
+    path,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  if (errMessage.toLowerCase().includes('missing or insufficient permissions')) {
-    throw new Error(JSON.stringify(errInfo));
-  }
+  console.error('Database API Error:', JSON.stringify(errInfo));
   return errInfo;
 }
 
-function isBrowserOffline(): boolean {
-  return typeof navigator !== 'undefined' && navigator.onLine === false;
-}
-
-async function checkFirestoreRestReachable(): Promise<boolean> {
-  if (typeof fetch !== 'function' || !firebaseConfig.projectId || !FIREBASE_API_KEY) {
-    return false;
-  }
-  const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
-  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${encodeURIComponent(dbId)}/documents/test/connection?key=${encodeURIComponent(FIREBASE_API_KEY)}`;
-  try {
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
-    const res = await fetch(url, { method: 'GET', signal: controller?.signal });
-    if (timer) clearTimeout(timer);
-    // 200 (found), 404 (not found), or 403 (rules) all prove the project, DB ID, API key, and network are reachable
-    return res.status === 200 || res.status === 404 || res.status === 403;
-  } catch {
-    return false;
-  }
-}
-
-let connectionCheckPromise: Promise<boolean> | null = null;
-
 export async function testConnection(): Promise<boolean> {
-  if (!isFirestoreAvailable() || isBrowserOffline()) {
+  if (isBrowserOffline() || typeof fetch !== 'function') {
     return false;
   }
-  if (connectionCheckPromise) {
-    return connectionCheckPromise;
-  }
-
-  connectionCheckPromise = (async () => {
-    const retryDelays = [1500, 3000];
-    let lastError: unknown = null;
-
-    for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-      try {
-        await getDocFromServer(doc(db, 'test', 'connection'));
-        return true;
-      } catch (error) {
-        lastError = error;
-        const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-        const isTransientOffline =
-          msg.includes('the client is offline') ||
-          msg.includes('unavailable') ||
-          msg.includes('could not reach cloud firestore');
-
-        if (isQuotaError(error)) {
-          recordFirestoreFailure(error, 'test/connection');
-          return false;
-        }
-
-        if (isTransientOffline && !isBrowserOffline() && attempt < retryDelays.length) {
-          await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
-          continue;
-        }
-        break;
-      }
+  try {
+    const res = await fetch('/api/health', { method: 'GET' });
+    if (!res.ok) return false;
+    if (!isSignedIn()) {
+      recordNeedsAuth();
+      return false;
     }
-
-    const finalMsg = (lastError instanceof Error ? lastError.message : String(lastError || '')).toLowerCase();
-    if (
-      (finalMsg.includes('the client is offline') ||
-        finalMsg.includes('could not reach cloud firestore') ||
-        finalMsg.includes('unavailable')) &&
-      !isBrowserOffline()
-    ) {
-      const restOk = await checkFirestoreRestReachable();
-      if (restOk) {
-        try {
-          await enableNetwork(db);
-        } catch {
-          // Ignore
-        }
-        return true;
-      }
-      console.error('Please check your Firebase configuration (the client is offline).');
+    const meRes = await authFetch('/api/auth/me');
+    if (meRes.ok) {
+      recordCloudSuccess();
+      return true;
     }
-
+    if (meRes.status === 401) {
+      recordNeedsAuth();
+      return false;
+    }
+    const msg = await parseErrorResponse(meRes, 'Database health check failed');
+    recordCloudFailure(new Error(msg), 'auth/me');
     return false;
-  })().finally(() => {
-    connectionCheckPromise = null;
-  });
-
-  return connectionCheckPromise;
-}
-
-if (typeof window !== 'undefined') {
-  testConnection();
-}
-
-// Helper to remove undefined fields which Firestore rejects
-export function sanitizeForFirestore<T>(data: T): T {
-  if (data === null || data === undefined) return data;
-  if (Array.isArray(data)) {
-    return data.map(sanitizeForFirestore) as unknown as T;
+  } catch (err) {
+    recordCloudFailure(err, 'health');
+    return false;
   }
-  if (typeof data === 'object') {
-    const cleaned: Record<string, any> = {};
-    for (const [key, value] of Object.entries(data)) {
-      if (value !== undefined) {
-        cleaned[key] = sanitizeForFirestore(value);
-      }
-    }
-    return cleaned as T;
-  }
-  return data;
 }
 
-// Subscribe to a real-time Firestore collection (waits for IndexedDB outbox hydration first)
 export function subscribeToCollection<T extends { id: string }>(
   collectionName: string,
   onData: (items: T[]) => void,
   onError?: (err: Error) => void
 ): () => void {
-  if (!isFirestoreAvailable()) {
-    console.warn(`Firestore service not available for collection: ${collectionName}. Running in local storage mode.`);
-    return () => {};
+  const entry: CollectionSubscriber = { onData, onError };
+  let subs = collectionSubscribers.get(collectionName);
+  if (!subs) {
+    subs = new Set();
+    collectionSubscribers.set(collectionName, subs);
   }
+  subs.add(entry);
 
   let cancelled = false;
-  let unsubscribeSnapshot: (() => void) | null = null;
-
   pendingOpsReady
     .catch(() => {})
-    .then(() => {
+    .then(async () => {
       if (cancelled) return;
-      try {
-        const colRef = collection(db, collectionName);
-        unsubscribeSnapshot = onSnapshot(
-          colRef,
-          (snapshot) => {
-            if (cancelled) return;
-            const items: T[] = [];
-            snapshot.forEach((docSnap) => {
-              items.push({ id: docSnap.id, ...docSnap.data() } as T);
-            });
-            if (!snapshot.metadata.fromCache && syncStatusState.hasError && !syncStatusState.isQuotaExceeded) {
-              recordFirestoreSuccess();
-            }
-            const merged = applyPendingOpsToCollection<T>(collectionName, items);
-            onData(merged);
-          },
-          (err) => {
-            if (isQuotaError(err)) {
-              recordFirestoreFailure(err, collectionName);
-            }
-            try {
-              handleFirestoreError(err, OperationType.GET, collectionName);
-            } catch (wrappedErr: any) {
-              if (onError) onError(wrappedErr);
-              return;
-            }
-            if (onError) onError(err);
-          }
-        );
-      } catch (err: any) {
-        handleFirestoreError(err, OperationType.GET, collectionName);
-        if (onError) onError(err);
+      await auth.authStateReady();
+      if (cancelled) return;
+      if (!isSignedIn()) {
+        recordNeedsAuth();
+        return;
       }
+      await refreshCollectionFromServer(collectionName);
     });
 
   return () => {
     cancelled = true;
-    if (unsubscribeSnapshot) {
-      unsubscribeSnapshot();
-      unsubscribeSnapshot = null;
+    const current = collectionSubscribers.get(collectionName);
+    if (current) {
+      current.delete(entry);
+      if (current.size === 0) {
+        collectionSubscribers.delete(collectionName);
+      }
     }
   };
 }
 
-// Save or update a single document permanently
 export async function saveDocument<T extends { id: string }>(
   collectionName: string,
   item: T
 ): Promise<boolean> {
   const docId = String(item.id);
-  const cleanData = sanitizeForFirestore(item);
+  const cleanData = sanitizePayload({ ...item, id: docId });
 
-  // Optimistically queue in IndexedDB immediately so reload/close never loses data
   queuePendingOp('save', collectionName, docId, cleanData);
+  updateServerCacheItem(collectionName, cleanData);
+  notifyCollectionSubscribers(collectionName);
   notifyStatusListeners();
 
-  if (!isFirestoreAvailable() || isBrowserOffline()) {
+  if (isBrowserOffline()) {
     return false;
   }
-
-  if (isOversizedDocError(null, cleanData)) {
-    // Keep saved locally in IndexedDB, remove from cloud retry outbox so it doesn't jam smaller records
-    clearPendingOp(collectionName, docId);
-    recordFirestoreFailure(new Error('Document exceeds Firestore 1 MB limit (kept locally in IndexedDB).'), collectionName);
+  if (!isSignedIn()) {
+    recordNeedsAuth();
     return false;
   }
 
   try {
-    const docRef = doc(db, collectionName, docId);
-    await withWriteTimeout(setDoc(docRef, cleanData, { merge: true }), `${collectionName}/${docId}`);
+    const res = await authFetch(
+      `/api/collections/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ item: cleanData }),
+      }
+    );
+    if (!res.ok) {
+      const msg = await parseErrorResponse(res, `Save failed for ${collectionName}/${docId}`);
+      const err = new Error(msg);
+      if (res.status === 401) {
+        recordNeedsAuth();
+      } else {
+        recordCloudFailure(err, collectionName);
+      }
+      return false;
+    }
     clearPendingOp(collectionName, docId);
-    recordFirestoreSuccess();
+    recordCloudSuccess();
     return true;
   } catch (err) {
-    if (isOversizedDocError(err, cleanData)) {
-      clearPendingOp(collectionName, docId);
-    } else {
-      queuePendingOp('save', collectionName, docId, cleanData);
-    }
-    recordFirestoreFailure(err, collectionName);
-    if (!isWriteTimeoutError(err)) {
-      handleFirestoreError(err, OperationType.WRITE, `${collectionName}/${docId}`);
-    }
+    queuePendingOp('save', collectionName, docId, cleanData);
+    recordCloudFailure(err, collectionName);
     return false;
   }
 }
 
-// Partially update a document to save Firestore Enterprise write units (avoids re-writing large photos)
 export async function patchDocument<T extends { id: string }>(
   collectionName: string,
   id: string,
@@ -589,41 +584,50 @@ export async function patchDocument<T extends { id: string }>(
   fullFallbackItem: T
 ): Promise<boolean> {
   const docId = String(id);
-  const cleanFull = sanitizeForFirestore(fullFallbackItem);
-  const cleanPartial = sanitizeForFirestore(partialFields as Record<string, any>);
+  const cleanFull = sanitizePayload({ ...fullFallbackItem, id: docId });
+  const cleanPartial = sanitizePayload(partialFields as Record<string, any>);
 
   queuePendingOp('save', collectionName, docId, cleanFull);
+  updateServerCacheItem(collectionName, cleanFull);
+  notifyCollectionSubscribers(collectionName);
   notifyStatusListeners();
 
-  if (!isFirestoreAvailable() || isBrowserOffline()) {
+  if (isBrowserOffline()) {
+    return false;
+  }
+  if (!isSignedIn()) {
+    recordNeedsAuth();
     return false;
   }
 
   try {
-    const docRef = doc(db, collectionName, docId);
-    await withWriteTimeout(updateDoc(docRef, cleanPartial), `${collectionName}/${docId}`);
+    const res = await authFetch(
+      `/api/collections/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ partial: cleanPartial, fallback: cleanFull }),
+      }
+    );
+    if (!res.ok) {
+      const msg = await parseErrorResponse(res, `Update failed for ${collectionName}/${docId}`);
+      const err = new Error(msg);
+      if (res.status === 401) {
+        recordNeedsAuth();
+      } else {
+        recordCloudFailure(err, collectionName);
+      }
+      return false;
+    }
     clearPendingOp(collectionName, docId);
-    recordFirestoreSuccess();
+    recordCloudSuccess();
     return true;
   } catch (err) {
-    const code = (err as any)?.code ? String((err as any).code).toLowerCase() : '';
-    if (code.includes('not-found')) {
-      return saveDocument(collectionName, fullFallbackItem);
-    }
-    if (isOversizedDocError(err, cleanPartial)) {
-      clearPendingOp(collectionName, docId);
-    } else {
-      queuePendingOp('save', collectionName, docId, cleanFull);
-    }
-    recordFirestoreFailure(err, collectionName);
-    if (!isWriteTimeoutError(err)) {
-      handleFirestoreError(err, OperationType.UPDATE, `${collectionName}/${docId}`);
-    }
+    queuePendingOp('save', collectionName, docId, cleanFull);
+    recordCloudFailure(err, collectionName);
     return false;
   }
 }
 
-// Delete a single document permanently
 export async function deleteDocument(
   collectionName: string,
   id: string
@@ -631,29 +635,45 @@ export async function deleteDocument(
   const docId = String(id);
 
   queuePendingOp('delete', collectionName, docId);
+  removeServerCacheIds(collectionName, [docId]);
+  notifyCollectionSubscribers(collectionName);
   notifyStatusListeners();
 
-  if (!isFirestoreAvailable() || isBrowserOffline()) {
+  if (isBrowserOffline()) {
+    return false;
+  }
+  if (!isSignedIn()) {
+    recordNeedsAuth();
     return false;
   }
 
   try {
-    const docRef = doc(db, collectionName, docId);
-    await withWriteTimeout(deleteDoc(docRef), `delete ${collectionName}/${docId}`);
+    const res = await authFetch(
+      `/api/collections/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`,
+      {
+        method: 'DELETE',
+      }
+    );
+    if (!res.ok) {
+      const msg = await parseErrorResponse(res, `Delete failed for ${collectionName}/${docId}`);
+      const err = new Error(msg);
+      if (res.status === 401) {
+        recordNeedsAuth();
+      } else {
+        recordCloudFailure(err, collectionName);
+      }
+      return false;
+    }
     clearPendingOp(collectionName, docId);
-    recordFirestoreSuccess();
+    recordCloudSuccess();
     return true;
   } catch (err) {
     queuePendingOp('delete', collectionName, docId);
-    recordFirestoreFailure(err, collectionName);
-    if (!isWriteTimeoutError(err)) {
-      handleFirestoreError(err, OperationType.DELETE, `${collectionName}/${docId}`);
-    }
+    recordCloudFailure(err, collectionName);
     return false;
   }
 }
 
-// Retry uploading all queued pending cloud saves and deletes
 export async function flushPendingCloudOps(): Promise<{
   flushed: number;
   failed: number;
@@ -663,183 +683,216 @@ export async function flushPendingCloudOps(): Promise<{
   await pendingOpsReady;
   const ops = Array.from(pendingOpsMap.values()).sort((a, b) => a.updatedAt - b.updatedAt);
   if (ops.length === 0) {
-    recordFirestoreSuccess();
+    if (isSignedIn()) {
+      recordCloudSuccess();
+    } else {
+      recordNeedsAuth();
+    }
     return { flushed: 0, failed: 0, quotaExceeded: false };
   }
 
-  if (!isFirestoreAvailable() || isBrowserOffline()) {
-    return { flushed: 0, failed: ops.length, quotaExceeded: false, lastError: 'Offline or Firestore unavailable.' };
+  if (isBrowserOffline()) {
+    return { flushed: 0, failed: ops.length, quotaExceeded: false, lastError: 'Device is offline.' };
+  }
+  if (!isSignedIn()) {
+    recordNeedsAuth();
+    return {
+      flushed: 0,
+      failed: ops.length,
+      quotaExceeded: false,
+      lastError: 'Sign in with Google to upload pending changes to PostgreSQL.',
+    };
   }
 
   let flushed = 0;
-  for (let i = 0; i < ops.length; i++) {
-    const op = ops[i];
+  for (const op of ops) {
     try {
       if (op.op === 'delete') {
-        await withWriteTimeout(deleteDoc(doc(db, op.collectionName, op.id)), `delete ${op.collectionName}/${op.id}`);
-      } else if (op.item) {
-        const clean = sanitizeForFirestore(op.item);
-        if (isOversizedDocError(null, clean)) {
-          clearPendingOp(op.collectionName, op.id);
-          continue;
-        }
-        await withWriteTimeout(
-          setDoc(doc(db, op.collectionName, op.id), clean, { merge: true }),
-          `${op.collectionName}/${op.id}`
+        const res = await authFetch(
+          `/api/collections/${encodeURIComponent(op.collectionName)}/${encodeURIComponent(op.id)}`,
+          { method: 'DELETE' }
         );
+        if (!res.ok) {
+          throw new Error(await parseErrorResponse(res, `Delete failed for ${op.collectionName}/${op.id}`));
+        }
+      } else if (op.item) {
+        const clean = sanitizePayload({ ...op.item, id: op.id });
+        const res = await authFetch(
+          `/api/collections/${encodeURIComponent(op.collectionName)}/${encodeURIComponent(op.id)}`,
+          {
+            method: 'PUT',
+            body: JSON.stringify({ item: clean }),
+          }
+        );
+        if (!res.ok) {
+          throw new Error(await parseErrorResponse(res, `Save failed for ${op.collectionName}/${op.id}`));
+        }
       }
       clearPendingOp(op.collectionName, op.id);
       flushed++;
     } catch (err) {
-      if (isOversizedDocError(err, op.item)) {
-        clearPendingOp(op.collectionName, op.id);
-        continue;
-      }
-      const quota = isQuotaError(err) || isWriteTimeoutError(err);
-      recordFirestoreFailure(err, op.collectionName);
+      recordCloudFailure(err, op.collectionName);
       return {
         flushed,
         failed: pendingOpsMap.size,
-        quotaExceeded: quota,
+        quotaExceeded: false,
         lastError: err instanceof Error ? err.message : String(err),
       };
     }
   }
 
-  recordFirestoreSuccess();
+  recordCloudSuccess();
   return { flushed, failed: 0, quotaExceeded: false };
 }
 
-// Seed or batch save multiple items to Firestore permanently (chunked to stay within batch limits)
 export async function saveBatchDocuments<T extends { id: string }>(
   collectionName: string,
   items: T[]
 ): Promise<boolean> {
   if (!items || items.length === 0) return true;
-  items.forEach((item) => queuePendingOp('save', collectionName, String(item.id), sanitizeForFirestore(item)));
+  const sanitized = items.map((item) => sanitizePayload({ ...item, id: String(item.id) }));
+  sanitized.forEach((item) => {
+    queuePendingOp('save', collectionName, String(item.id), item);
+    updateServerCacheItem(collectionName, item);
+  });
+  notifyCollectionSubscribers(collectionName);
   notifyStatusListeners();
 
-  if (!isFirestoreAvailable() || isBrowserOffline()) {
+  if (isBrowserOffline()) {
+    return false;
+  }
+  if (!isSignedIn()) {
+    recordNeedsAuth();
     return false;
   }
 
   const CHUNK_SIZE = 100;
-  for (let i = 0; i < items.length; i += CHUNK_SIZE) {
-    const chunk = items.slice(i, i + CHUNK_SIZE);
+  for (let i = 0; i < sanitized.length; i += CHUNK_SIZE) {
+    const chunk = sanitized.slice(i, i + CHUNK_SIZE);
     try {
-      const batch = writeBatch(db);
-      chunk.forEach((item) => {
-        const docRef = doc(db, collectionName, String(item.id));
-        const cleanData = sanitizeForFirestore(item);
-        batch.set(docRef, cleanData, { merge: true });
+      const res = await authFetch(`/api/collections/${encodeURIComponent(collectionName)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ items: chunk }),
       });
-      await withWriteTimeout(batch.commit(), `batch ${collectionName}`, 10000);
-      chunk.forEach((item) => clearPendingOp(collectionName, String(item.id)));
-    } catch (err) {
-      if (isQuotaError(err) || isWriteTimeoutError(err)) {
-        recordFirestoreFailure(err, collectionName);
-        if (!isWriteTimeoutError(err)) {
-          handleFirestoreError(err, OperationType.WRITE, collectionName);
+      if (!res.ok) {
+        const msg = await parseErrorResponse(res, `Batch save failed for ${collectionName}`);
+        const err = new Error(msg);
+        if (res.status === 401) {
+          recordNeedsAuth();
+        } else {
+          recordCloudFailure(err, collectionName);
         }
         return false;
       }
-      // Fallback to sequential save for oversized batch payloads only
-      for (const item of chunk) {
-        const ok = await saveDocument(collectionName, item);
-        if (!ok && syncStatusState.isQuotaExceeded) {
-          return false;
-        }
-      }
+      chunk.forEach((item) => clearPendingOp(collectionName, String(item.id)));
+    } catch (err) {
+      recordCloudFailure(err, collectionName);
+      return false;
     }
   }
 
-  recordFirestoreSuccess();
+  recordCloudSuccess();
   return true;
 }
 
-// Batch delete multiple documents from Firestore permanently
 export async function deleteBatchDocuments(
   collectionName: string,
   ids: string[]
 ): Promise<boolean> {
   if (!ids || ids.length === 0) return true;
-  ids.forEach((id) => queuePendingOp('delete', collectionName, String(id)));
+  const stringIds = ids.map(String);
+  stringIds.forEach((id) => queuePendingOp('delete', collectionName, id));
+  removeServerCacheIds(collectionName, stringIds);
+  notifyCollectionSubscribers(collectionName);
   notifyStatusListeners();
 
-  if (!isFirestoreAvailable() || isBrowserOffline()) {
+  if (isBrowserOffline()) {
+    return false;
+  }
+  if (!isSignedIn()) {
+    recordNeedsAuth();
     return false;
   }
 
-  const CHUNK_SIZE = 100;
-  for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
-    const chunk = ids.slice(i, i + CHUNK_SIZE);
-    try {
-      const batch = writeBatch(db);
-      chunk.forEach((id) => {
-        const docRef = doc(db, collectionName, String(id));
-        batch.delete(docRef);
-      });
-      await withWriteTimeout(batch.commit(), `batch delete ${collectionName}`, 10000);
-      chunk.forEach((id) => clearPendingOp(collectionName, String(id)));
-    } catch (err) {
-      if (isQuotaError(err) || isWriteTimeoutError(err)) {
-        recordFirestoreFailure(err, collectionName);
-        if (!isWriteTimeoutError(err)) {
-          handleFirestoreError(err, OperationType.DELETE, collectionName);
-        }
-        return false;
+  try {
+    const res = await authFetch(
+      `/api/collections/${encodeURIComponent(collectionName)}/batch-delete`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ ids: stringIds }),
       }
-      for (const id of chunk) {
-        await deleteDocument(collectionName, id);
+    );
+    if (!res.ok) {
+      const msg = await parseErrorResponse(res, `Batch delete failed for ${collectionName}`);
+      const err = new Error(msg);
+      if (res.status === 401) {
+        recordNeedsAuth();
+      } else {
+        recordCloudFailure(err, collectionName);
       }
+      return false;
     }
+    stringIds.forEach((id) => clearPendingOp(collectionName, id));
+    recordCloudSuccess();
+    return true;
+  } catch (err) {
+    recordCloudFailure(err, collectionName);
+    return false;
   }
-
-  recordFirestoreSuccess();
-  return true;
 }
 
-// Clear all documents from a collection directly in Firestore and purge pending local ops
 export async function clearEntireCollection(collectionName: string): Promise<void> {
   await pendingOpsReady;
   clearPendingOpsForCollection(collectionName);
-  if (!isFirestoreAvailable()) return;
+  collectionServerCache.set(collectionName, []);
+  notifyCollectionSubscribers(collectionName);
+
+  if (isBrowserOffline()) return;
+  if (!isSignedIn()) {
+    recordNeedsAuth();
+    return;
+  }
+
   try {
-    const colRef = collection(db, collectionName);
-    const snapshot = await getDocs(colRef);
-    if (snapshot.empty) {
-      recordFirestoreSuccess();
+    const res = await authFetch(`/api/collections/${encodeURIComponent(collectionName)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) {
+      const msg = await parseErrorResponse(res, `Clear failed for ${collectionName}`);
+      recordCloudFailure(new Error(msg), collectionName);
       return;
     }
-    const ids: string[] = [];
-    snapshot.forEach((docSnap) => {
-      ids.push(docSnap.id);
-    });
-    await deleteBatchDocuments(collectionName, ids);
+    recordCloudSuccess();
   } catch (err) {
-    recordFirestoreFailure(err, collectionName);
-    handleFirestoreError(err, OperationType.DELETE, collectionName);
+    recordCloudFailure(err, collectionName);
   }
 }
 
-// Fetch all documents from a Firestore collection directly from server
 export async function fetchCollectionFromFirestore<T extends { id: string }>(
   collectionName: string
 ): Promise<T[]> {
-  if (!isFirestoreAvailable()) return [];
-  try {
-    const colRef = collection(db, collectionName);
-    const snapshot = await getDocs(colRef);
-    const items: T[] = [];
-    snapshot.forEach((docSnap) => {
-      items.push({ id: docSnap.id, ...docSnap.data() } as T);
-    });
-    return applyPendingOpsToCollection<T>(collectionName, items);
-  } catch (err) {
-    if (isQuotaError(err)) {
-      recordFirestoreFailure(err, collectionName);
-    }
-    handleFirestoreError(err, OperationType.LIST, collectionName);
-    return [];
+  if (isBrowserOffline()) {
+    throw new Error('Device is offline.');
   }
+  if (!isSignedIn()) {
+    recordNeedsAuth();
+    const err = new Error('Sign in with Google to restore records from PostgreSQL.');
+    (err as Error & { code?: string }).code = 'auth/not-signed-in';
+    throw err;
+  }
+
+  const res = await authFetch(`/api/collections/${encodeURIComponent(collectionName)}`);
+  if (!res.ok) {
+    if (res.status === 401) {
+      recordNeedsAuth();
+      throw new Error('Session expired. Please sign in with Google again.');
+    }
+    const msg = await parseErrorResponse(res, `Failed to load ${collectionName}`);
+    recordCloudFailure(new Error(msg), collectionName);
+    throw new Error(msg);
+  }
+  const data = await res.json();
+  const items = Array.isArray(data?.items) ? (data.items as T[]) : [];
+  collectionServerCache.set(collectionName, items);
+  return applyPendingOpsToCollection<T>(collectionName, items);
 }

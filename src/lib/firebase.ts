@@ -1,55 +1,29 @@
-import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
-import {
-  getFirestore,
-  initializeFirestore,
-  Firestore,
-  FirestoreSettings,
-} from 'firebase/firestore';
+import { initializeApp, getApps, getApp } from 'firebase/app';
+import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const rawEnvKey =
-  ((import.meta as any).env?.VITE_FIREBASE_API_KEY as string | undefined)?.trim() || '';
+const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+export const auth = getAuth(app);
+export const googleAuthProvider = new GoogleAuthProvider();
 
-export const FIREBASE_API_KEY =
-  rawEnvKey && !rawEnvKey.startsWith('YOUR_') ? rawEnvKey : firebaseConfig.apiKey || '';
+export const signInWithGoogle = () => signInWithPopup(auth, googleAuthProvider);
+export const logOut = () => signOut(auth);
 
-const config = {
-  ...firebaseConfig,
-  apiKey: FIREBASE_API_KEY
-};
-
-let app: FirebaseApp;
-try {
-  app = !getApps().length ? initializeApp(config) : getApp();
-} catch (e) {
-  console.warn('Firebase initializeApp error, attempting getApp():', e);
-  app = getApp();
-}
-
-let dbInstance: Firestore;
-const dbId = (config as any).firestoreDatabaseId;
-const targetDbId = dbId && dbId !== '(default)' ? dbId : undefined;
-const isBrowser = typeof window !== 'undefined';
-
-const firestoreSettings: FirestoreSettings = {
-  ignoreUndefinedProperties: true,
-  // Force long-polling in browsers to avoid 10s WebChannel streaming timeouts behind proxies or sandboxed iframes
-  ...(isBrowser ? { experimentalForceLongPolling: true } : {}),
-};
-
-try {
-  dbInstance = targetDbId
-    ? initializeFirestore(app, firestoreSettings, targetDbId)
-    : initializeFirestore(app, firestoreSettings);
-} catch {
-  try {
-    dbInstance = targetDbId ? getFirestore(app, targetDbId) : getFirestore(app);
-  } catch (err2) {
-    console.error('Firestore service unavailable, enabling offline mode:', err2);
-    // Provide safe object proxy to prevent uncaught top-level module crash
-    dbInstance = {} as Firestore;
+export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  await auth.authStateReady();
+  const user = auth.currentUser;
+  if (!user) {
+    const err = new Error('User must be signed in.');
+    (err as Error & { code?: string }).code = 'auth/not-signed-in';
+    throw err;
   }
+  const token = await user.getIdToken();
+  const headers = new Headers(init.headers);
+  headers.set('Authorization', `Bearer ${token}`);
+  if (typeof init.body === 'string' && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  return fetch(input, { ...init, headers });
 }
 
-export const db = dbInstance;
 export { app };

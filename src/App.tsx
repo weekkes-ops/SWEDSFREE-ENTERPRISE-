@@ -29,7 +29,8 @@ import {
   KeyRound,
   AlertTriangle,
   ExternalLink,
-  RefreshCw
+  RefreshCw,
+  LogIn
 } from 'lucide-react';
 
 import { motion, AnimatePresence } from 'motion/react';
@@ -52,6 +53,7 @@ import { LogOut } from 'lucide-react';
 import { downloadUserManualPdf } from './utils/userManualPdf';
 import { requestAppConfirm, showAppNotice } from './utils/appDialog';
 import { printDocument } from './utils/printHelper';
+import { buildArchivedReceipt, getReceiptArchiveId } from './utils/archiveHelper';
 
 // Seed data & types
 import { INITIAL_OFFICIAL_DOCUMENTS } from './initialDocuments';
@@ -69,10 +71,10 @@ import {
   testConnection,
   applyPendingOpsToCollection,
   pendingOpsReady,
-  FIRESTORE_QUOTA_UPGRADE_URL,
   FirestoreSyncErrorState,
   getFirestoreSyncStatus
 } from './lib/firestoreService';
+import { auth, signInWithGoogle } from './lib/firebase';
 import {
   idbGet,
   saveLocalCollection,
@@ -104,7 +106,8 @@ import {
   WarningLetter,
   SavedInvoice,
   PaymentAuditLogEntry,
-  OfficialDocument
+  OfficialDocument,
+  ArchivedReceipt
 } from './types';
 
 export default function App() {
@@ -256,10 +259,12 @@ export default function App() {
   useEffect(() => {
     const unsub = subscribeToFirestoreStatus((status) => {
       setCloudSyncInfo(status);
-      if (status.hasError || status.pendingCount > 0) {
+      if (status.hasError || (status.pendingCount > 0 && !status.needsAuth)) {
         setSyncStatus('error');
       } else if (!navigator.onLine) {
         setSyncStatus('offline');
+      } else if (status.needsAuth) {
+        setSyncStatus('idle');
       } else {
         setSyncStatus('synced');
       }
@@ -267,26 +272,38 @@ export default function App() {
     return () => unsub();
   }, []);
 
+  const handleGoogleCloudSignIn = async () => {
+    try {
+      setSyncStatus('syncing');
+      setSyncBannerMessage('Signing in with Google to connect Cloud Database...');
+      await signInWithGoogle();
+      await performAutoOnlineSync(false);
+    } catch (err: any) {
+      console.error('Google sign-in error:', err);
+      setSyncStatus('error');
+      setSyncBannerMessage(err?.message || 'Google Sign-In was cancelled or failed. Please try again.');
+    }
+  };
+
   const performAutoOnlineSync = async (isBackgroundAuto: boolean = false) => {
     if (!navigator.onLine) {
       setSyncStatus('offline');
       return;
     }
+    if (!auth.currentUser) {
+      setSyncStatus('idle');
+      if (!isBackgroundAuto) {
+        setSyncBannerMessage('Please sign in with Google to sync records with the Cloud PostgreSQL database.');
+      }
+      return;
+    }
     setSyncStatus('syncing');
     if (!isBackgroundAuto) {
-      setSyncBannerMessage('Checking Cloud Firestore connection and uploading any pending local changes...');
+      setSyncBannerMessage('Checking Cloud Database connection and uploading any pending local changes...');
     }
 
     try {
       const result = await flushPendingCloudOps();
-      if (result.quotaExceeded) {
-        setSyncStatus('error');
-        setSyncBannerMessage(
-          `Cloud Save Blocked: Firestore daily write quota is still exceeded (${result.failed} pending record(s) saved safely on this computer). Quota resets at midnight Pacific Time, or upgrade the database in Firebase Console.`
-        );
-        return;
-      }
-
       if (result.failed > 0) {
         setSyncStatus('error');
         setSyncBannerMessage(
@@ -299,8 +316,8 @@ export default function App() {
         const connected = await testConnection();
         if (!connected && navigator.onLine) {
           const latestStatus = getFirestoreSyncStatus();
-          if (latestStatus.hasError) {
-            setSyncStatus('error');
+          if (latestStatus.hasError || latestStatus.needsAuth) {
+            setSyncStatus(latestStatus.hasError ? 'error' : 'idle');
             setSyncBannerMessage(latestStatus.message);
             return;
           }
@@ -314,8 +331,8 @@ export default function App() {
       if (!isBackgroundAuto || result.flushed > 0) {
         setSyncBannerMessage(
           result.flushed > 0
-            ? `✓ Uploaded ${result.flushed} pending record(s) to Cloud Firestore successfully!`
-            : '✓ Cloud Firestore connected and all local changes are already synced!'
+            ? `✓ Uploaded ${result.flushed} pending record(s) to Cloud Database (PostgreSQL) successfully!`
+            : '✓ Cloud Database (PostgreSQL) connected and all local changes are synced!'
         );
         setTimeout(() => setSyncBannerMessage(null), 6000);
       }
@@ -410,7 +427,8 @@ export default function App() {
       warningLetters,
       savedInvoices,
       paymentAuditLogs,
-      officialDocuments
+      officialDocuments,
+      archivedReceipts
     };
     const jsonStr = JSON.stringify(backupData, null, 2);
     const blob = new Blob([jsonStr], { type: 'application/json' });
@@ -445,7 +463,7 @@ export default function App() {
     reader.onload = async (event) => {
       try {
         setSyncStatus('syncing');
-        setSyncBannerMessage('Importing backup file & uploading all records to online Firestore database...');
+        setSyncBannerMessage('Importing backup file & uploading all records to Cloud Database (PostgreSQL)...');
         const data = JSON.parse(event.target?.result as string);
 
         // Disable automatic demo re-seeding so backup file is treated as ground truth
@@ -460,6 +478,7 @@ export default function App() {
           { key: 'warningLetters', localKey: 'swedsfree_warning_letters', data: data.warningLetters, setter: setWarningLetters },
           { key: 'paymentAuditLogs', localKey: 'swedsfree_payment_audit_logs', data: data.paymentAuditLogs, setter: setPaymentAuditLogs },
           { key: 'officialDocuments', localKey: 'swedsfree_official_documents', data: data.officialDocuments, setter: setOfficialDocuments },
+          { key: 'archivedReceipts', localKey: 'swedswood_archived_receipts', data: data.archivedReceipts, setter: setArchivedReceipts },
           { key: 'savedInvoices', localKey: 'swedswood_saved_invoices', data: data.savedInvoices, setter: null },
         ];
 
@@ -478,15 +497,17 @@ export default function App() {
         const nowStr = new Date().toLocaleTimeString();
         const postImportStatus = getFirestoreSyncStatus();
         if (postImportStatus.hasError || postImportStatus.pendingCount > 0) {
-          setSyncStatus('error');
+          setSyncStatus(postImportStatus.hasError ? 'error' : 'idle');
           setSyncBannerMessage(
-            `Backup imported to local storage (${postImportStatus.pendingCount} item(s) still queued for Cloud Firestore upload).`
+            postImportStatus.needsAuth
+              ? `Backup imported locally (${postImportStatus.pendingCount} item(s) ready). Sign in with Google to upload to PostgreSQL.`
+              : `Backup imported to local storage (${postImportStatus.pendingCount} item(s) still queued for Cloud Database upload).`
           );
         } else {
           setSyncStatus('synced');
           setLastSyncTime(nowStr);
           safeLocalStorageSet('swedsfree_last_online_sync', nowStr);
-          setSyncBannerMessage('✓ Backup imported and saved to online Firestore database successfully!');
+          setSyncBannerMessage('✓ Backup imported and saved to Cloud Database (PostgreSQL) successfully!');
           setTimeout(() => setSyncBannerMessage(null), 6000);
         }
       } catch (err) {
@@ -560,6 +581,7 @@ export default function App() {
   const [warningLetters, setWarningLetters] = useState<WarningLetter[]>(() => getStoredData('swedsfree_warning_letters', []));
   const [paymentAuditLogs, setPaymentAuditLogs] = useState<PaymentAuditLogEntry[]>(() => getStoredData('swedsfree_payment_audit_logs', []));
   const [officialDocuments, setOfficialDocuments] = useState<OfficialDocument[]>(() => getStoredData('swedsfree_official_documents', []));
+  const [archivedReceipts, setArchivedReceipts] = useState<ArchivedReceipt[]>(() => getStoredData('swedswood_archived_receipts', []));
 
   // 1-minute inactivity timeout configuration (60,000ms = 1 minute)
   const [inactivityNotice, setInactivityNotice] = useState<string | null>(null);
@@ -619,11 +641,12 @@ export default function App() {
       await clearEntireCollection('officialDocuments');
       await clearEntireCollection('paymentAuditLogs');
       await clearEntireCollection('savedInvoices');
+      await clearEntireCollection('archivedReceipts');
       await clearEntireCollection('employees');
 
       await saveDocument('employees', LIVE_ADMIN_EMPLOYEE);
     } catch (err) {
-      console.error('Error during Firestore data purge:', err);
+      console.error('Error during PostgreSQL data purge:', err);
     }
 
     setCustomers([]);
@@ -634,6 +657,7 @@ export default function App() {
     setWarningLetters([]);
     setPaymentAuditLogs([]);
     setOfficialDocuments([]);
+    setArchivedReceipts([]);
     setSavedInvoicesCount(0);
     if (!silent) {
       showAppNotice('All system records were cleared for a fresh start.', 'success', 'System Reset Complete');
@@ -647,22 +671,27 @@ export default function App() {
     saveLocalCollection('swedsfree_warning_letters', []);
     saveLocalCollection('swedsfree_payment_audit_logs', []);
     saveLocalCollection('swedsfree_official_documents', []);
+    saveLocalCollection('swedswood_archived_receipts', []);
     saveLocalCollection('swedswood_saved_invoices', []);
 
     setActiveTab('dashboard');
 
     if (!silent) {
-      setSyncBannerMessage('✓ All system data has been cleared from Cloud Firestore and local storage. Ready for live use.');
+      setSyncBannerMessage('✓ All system data has been cleared from Cloud Database (PostgreSQL) and local storage. Ready for live use.');
       setTimeout(() => setSyncBannerMessage(null), 6000);
     }
   };
 
-  // Restore all records from Firestore into local state
+  // Restore all records from Cloud Database (PostgreSQL) into local state
   const handleRestoreAllDataTillToday = async () => {
+    if (!auth.currentUser) {
+      setSyncBannerMessage('Please sign in with Google first to restore records from Cloud Database (PostgreSQL).');
+      return;
+    }
     try {
       setSyncStatus('syncing');
 
-      // Query Firestore directly for server documents
+      // Query PostgreSQL API directly for server documents
       const cust = await fetchCollectionFromFirestore<Customer>('customers');
       const emp = await fetchCollectionFromFirestore<Employee>('employees');
       const jbs = await fetchCollectionFromFirestore<Job>('jobs');
@@ -672,6 +701,7 @@ export default function App() {
       const auditPays = await fetchCollectionFromFirestore<PaymentAuditLogEntry>('paymentAuditLogs');
       const invs = await fetchCollectionFromFirestore<SavedInvoice>('savedInvoices');
       const docs = await fetchCollectionFromFirestore<OfficialDocument>('officialDocuments');
+      const archRecs = await fetchCollectionFromFirestore<ArchivedReceipt>('archivedReceipts');
 
       const finalCust = cust;
       const finalEmp = emp.length > 0 ? emp : [LIVE_ADMIN_EMPLOYEE];
@@ -682,6 +712,7 @@ export default function App() {
       const finalAuditPays = auditPays;
       const finalInvs = invs;
       const finalDocs = docs;
+      const finalArchRecs = archRecs;
 
       setCustomers(finalCust);
       setEmployees(finalEmp);
@@ -691,6 +722,7 @@ export default function App() {
       setWarningLetters(finalWarns);
       setPaymentAuditLogs(finalAuditPays);
       setOfficialDocuments(finalDocs);
+      setArchivedReceipts(finalArchRecs);
       setSavedInvoicesCount(finalInvs.length);
 
       saveLocalCollection('swedsfree_customers', finalCust);
@@ -701,17 +733,18 @@ export default function App() {
       saveLocalCollection('swedsfree_warning_letters', finalWarns);
       saveLocalCollection('swedsfree_payment_audit_logs', finalAuditPays);
       saveLocalCollection('swedsfree_official_documents', finalDocs);
+      saveLocalCollection('swedswood_archived_receipts', finalArchRecs);
       saveLocalCollection('swedswood_saved_invoices', finalInvs);
 
       setLastSyncTime(new Date().toLocaleTimeString());
       setSyncStatus('synced');
 
-      setSyncBannerMessage(`✓ All system data up to today (${new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}) restored from Cloud Firestore!`);
+      setSyncBannerMessage(`✓ All system data up to today (${new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}) restored from Cloud Database (PostgreSQL)!`);
       setTimeout(() => setSyncBannerMessage(null), 6000);
     } catch (err) {
-      console.error('Error bringing data back from Firestore:', err);
+      console.error('Error bringing data back from PostgreSQL:', err);
       setSyncStatus('error');
-      setSyncBannerMessage('Could not sync with Firestore database. Please verify internet connectivity.');
+      setSyncBannerMessage('Could not sync with Cloud Database (PostgreSQL). Please verify internet connectivity and Google Sign-In.');
     }
   };
 
@@ -733,6 +766,7 @@ export default function App() {
       { collectionName: 'warningLetters', setter: setWarningLetters, localKey: 'swedsfree_warning_letters' },
       { collectionName: 'paymentAuditLogs', setter: setPaymentAuditLogs, localKey: 'swedsfree_payment_audit_logs' },
       { collectionName: 'officialDocuments', setter: setOfficialDocuments, localKey: 'swedsfree_official_documents' },
+      { collectionName: 'archivedReceipts', setter: setArchivedReceipts, localKey: 'swedswood_archived_receipts' },
     ];
 
     // Generic helper to subscribe to a collection (pendingOpsReady is already awaited inside)
@@ -836,6 +870,7 @@ export default function App() {
       filterDemo('swedsfree_registration_requests', setRegistrationRequests);
       filterDemo('swedsfree_payment_audit_logs', setPaymentAuditLogs);
       filterDemo('swedsfree_official_documents', setOfficialDocuments);
+      filterDemo('swedswood_archived_receipts', setArchivedReceipts);
     } catch (e) {
       console.error('Error purging demo records from local cache:', e);
     }
@@ -997,6 +1032,12 @@ export default function App() {
     }
   }, [officialDocuments]);
 
+  useEffect(() => {
+    if (hydratedIdbKeysRef.current.has('swedswood_archived_receipts')) {
+      saveLocalCollection('swedswood_archived_receipts', archivedReceipts);
+    }
+  }, [archivedReceipts]);
+
   // PURGE SAMPLE GENERATED DATA ACTION
   const handleResetDatabase = async () => {
     await handleClearAllSystemDataForGoLive(false);
@@ -1079,11 +1120,25 @@ export default function App() {
     const resolvedJob = jobs.find(j => j.id === jobId);
 
     // 1. Log payment inside job object and persist to IndexedDB/localStorage + Firestore
+    const updatedJobForArchive = resolvedJob
+      ? { ...resolvedJob, payments: [...resolvedJob.payments, newPayment] }
+      : null;
+
     setJobs(prev => prev.map(job => (
       job.id === jobId ? { ...job, payments: [...job.payments, newPayment] } : job
     )));
-    if (resolvedJob) {
-      saveDocument('jobs', { ...resolvedJob, payments: [...resolvedJob.payments, newPayment] });
+    if (updatedJobForArchive) {
+      saveDocument('jobs', updatedJobForArchive);
+    }
+
+    // 1b. Permanently archive the payment receipt in Cloud Firestore + local cache
+    if (updatedJobForArchive) {
+      const cust = customers.find(c => c.id === updatedJobForArchive.customerId);
+      const archivedRec = buildArchivedReceipt(updatedJobForArchive, newPayment, cust, currentUser, {
+        source: 'PAYMENT',
+        status: 'Cleared',
+      });
+      handleArchiveReceipt(archivedRec);
     }
 
     // 2. Log to Payment Audit Trail
@@ -1103,6 +1158,31 @@ export default function App() {
     };
     setPaymentAuditLogs(prev => [auditEntry, ...prev]);
     saveDocument('paymentAuditLogs', auditEntry);
+  };
+
+  // Permanent Receipt Archive helpers
+  const handleArchiveReceipt = (record: ArchivedReceipt) => {
+    if (!record || !record.id) return;
+    setArchivedReceipts(prev => {
+      const next = [record, ...prev.filter(r => r.id !== record.id)];
+      saveLocalCollection('swedswood_archived_receipts', next);
+      return next;
+    });
+    saveDocument('archivedReceipts', record);
+  };
+
+  const handleArchiveBatchReceipts = async (records: ArchivedReceipt[]) => {
+    const valid = records.filter(r => r && r.id);
+    if (valid.length === 0) return;
+    setArchivedReceipts(prev => {
+      const byId = new Map<string, ArchivedReceipt>();
+      prev.forEach(r => { if (r?.id) byId.set(r.id, r); });
+      valid.forEach(r => byId.set(r.id, r));
+      const next = Array.from(byId.values());
+      saveLocalCollection('swedswood_archived_receipts', next);
+      return next;
+    });
+    await saveBatchDocuments('archivedReceipts', valid);
   };
 
   // F. Daily work upload mutators
@@ -1175,10 +1255,24 @@ export default function App() {
         : job
     )));
     if (targetJob) {
-      saveDocument('jobs', {
+      const updatedJobForArchive = {
         ...targetJob,
         payments: targetJob.payments.map(pay => pay.id === updatedPayment.id ? updatedPayment : pay)
+      };
+      saveDocument('jobs', updatedJobForArchive);
+
+      // Keep the archived receipt snapshot updated while preserving archivedAt
+      const archiveId = getReceiptArchiveId(targetJob.id, updatedPayment.id);
+      const existingArch = archivedReceipts.find(r => r.id === archiveId);
+      const cust = customers.find(c => c.id === targetJob.customerId);
+      const updatedArch = buildArchivedReceipt(updatedJobForArchive, updatedPayment, cust, currentUser, {
+        receiptNo: existingArch?.receiptNo,
+        status: 'Cleared',
+        source: existingArch?.source || 'PAYMENT',
+        existingArchivedAt: existingArch?.archivedAt,
+        isFullClearance: existingArch?.isFullClearance,
       });
+      handleArchiveReceipt(updatedArch);
     }
 
     // Log to Payment Audit Trail
@@ -1216,6 +1310,21 @@ export default function App() {
     )));
     if (targetJob) {
       saveDocument('jobs', { ...targetJob, payments: targetJob.payments.filter(pay => pay.id !== paymentId) });
+    }
+
+    // Preserve deleted payment receipt inside permanent archive marked as Voided
+    if (targetJob && oldPayment) {
+      const archiveId = getReceiptArchiveId(targetJob.id, paymentId);
+      const existingArch = archivedReceipts.find(r => r.id === archiveId);
+      const cust = customers.find(c => c.id === targetJob.customerId);
+      const voidedArch = buildArchivedReceipt(targetJob, oldPayment, cust, currentUser, {
+        receiptNo: existingArch?.receiptNo,
+        status: 'Voided',
+        source: existingArch?.source || 'PAYMENT',
+        existingArchivedAt: existingArch?.archivedAt,
+        isFullClearance: existingArch?.isFullClearance,
+      });
+      handleArchiveReceipt(voidedArch);
     }
 
     // Log to Payment Audit Trail
@@ -1694,48 +1803,59 @@ export default function App() {
       {/* Main Panel Frame */}
       <main key={sessionKey} className="flex-1 p-4 md:p-8 overflow-y-auto max-w-[1300px] mx-auto w-full relative z-10 print:!p-0 print:!m-0 print:!max-w-none print:!w-full print:!overflow-visible print:!static print:!block print:!h-auto print:!min-h-0">
         
-        {/* Persistent Cloud Save Error / Quota Alert Banner */}
-        {(cloudSyncInfo.hasError || cloudSyncInfo.pendingCount > 0) && (
-          <div className="mb-4 p-4 rounded-2xl border border-red-500/40 bg-red-950/95 text-red-100 text-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-lg print:hidden">
+        {/* Persistent Cloud Sync / Google Sign-In Alert Banner */}
+        {(cloudSyncInfo.needsAuth || cloudSyncInfo.hasError || cloudSyncInfo.pendingCount > 0) && (
+          <div className={`mb-4 p-4 rounded-2xl border text-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-lg print:hidden ${
+            cloudSyncInfo.needsAuth && !cloudSyncInfo.hasError
+              ? 'border-amber-400/40 bg-slate-900/95 text-amber-50'
+              : 'border-red-500/40 bg-red-950/95 text-red-100'
+          }`}>
             <div className="flex items-start gap-3">
-              <AlertTriangle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
+              {cloudSyncInfo.needsAuth && !cloudSyncInfo.hasError ? (
+                <Database className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+              ) : (
+                <AlertTriangle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
+              )}
               <div className="space-y-1">
-                <p className="font-black uppercase tracking-wider text-red-200">
-                  {cloudSyncInfo.isQuotaExceeded
-                    ? 'Cloud Save Blocked — Firestore Daily Write Quota Exceeded'
+                <p className={`font-black uppercase tracking-wider ${
+                  cloudSyncInfo.needsAuth && !cloudSyncInfo.hasError ? 'text-amber-300' : 'text-red-200'
+                }`}>
+                  {cloudSyncInfo.needsAuth && !cloudSyncInfo.hasError
+                    ? 'Sign in with Google to Sync Cloud Database (PostgreSQL)'
                     : 'Cloud Save Incomplete — Saved Locally Only'}
                 </p>
-                <p className="text-red-200/90 leading-relaxed">
-                  {cloudSyncInfo.message || 'Recent changes could not be uploaded to Cloud Firestore yet and are queued on this computer.'}
+                <p className="opacity-90 leading-relaxed">
+                  {cloudSyncInfo.message || 'Recent changes are saved on this computer and will sync to Cloud Database (PostgreSQL) once connected.'}
                   {cloudSyncInfo.pendingCount > 0 && (
                     <span className="ml-1.5 font-black text-amber-300">
-                      ({cloudSyncInfo.pendingCount} pending change{cloudSyncInfo.pendingCount === 1 ? '' : 's'} queued locally — other computers will not see them until uploaded.)
+                      ({cloudSyncInfo.pendingCount} pending change{cloudSyncInfo.pendingCount === 1 ? '' : 's'} queued locally — other devices will not see them until uploaded.)
                     </span>
                   )}
                 </p>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {cloudSyncInfo.isQuotaExceeded && (
-                <a
-                  href={FIRESTORE_QUOTA_UPGRADE_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-xl font-black text-[11px] flex items-center gap-1.5 transition"
+              {cloudSyncInfo.needsAuth ? (
+                <button
+                  type="button"
+                  onClick={() => void handleGoogleCloudSignIn()}
+                  disabled={syncStatus === 'syncing'}
+                  className="px-3.5 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-xl font-black text-[11px] flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
                 >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Open Firebase Quota</span>
-                </a>
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>Sign in with Google</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void performAutoOnlineSync(false)}
+                  disabled={syncStatus === 'syncing'}
+                  className="px-3 py-2 bg-white/15 hover:bg-white/25 text-white rounded-xl font-black text-[11px] flex items-center gap-1.5 border border-white/20 transition cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+                  <span>{syncStatus === 'syncing' ? 'Retrying...' : 'Retry Cloud Upload'}</span>
+                </button>
               )}
-              <button
-                type="button"
-                onClick={() => void performAutoOnlineSync(false)}
-                disabled={syncStatus === 'syncing'}
-                className="px-3 py-2 bg-white/15 hover:bg-white/25 text-white rounded-xl font-black text-[11px] flex items-center gap-1.5 border border-white/20 transition cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
-                <span>{syncStatus === 'syncing' ? 'Retrying...' : 'Retry Cloud Upload'}</span>
-              </button>
             </div>
           </div>
         )}
@@ -1816,32 +1936,38 @@ export default function App() {
                 <h4 className="text-xs font-black uppercase tracking-wider text-slate-100">
                   {syncStatus === 'error'
                     ? 'Cloud Sync Error — Saved Locally Only'
-                    : isOnline
-                      ? 'System Online & Auto-Synced'
-                      : 'Offline Mode Active'}
+                    : cloudSyncInfo.needsAuth
+                      ? 'Local Mode — Sign In to Sync'
+                      : isOnline
+                        ? 'System Online & Auto-Synced'
+                        : 'Offline Mode Active'}
                 </h4>
                 <span className={`px-2 py-0.5 rounded-full text-[9px] font-mono font-black uppercase ${
                   syncStatus === 'error'
                     ? 'bg-red-500/20 text-red-300 border border-red-500/30'
-                    : isOnline 
-                      ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' 
-                      : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                    : cloudSyncInfo.needsAuth
+                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                      : isOnline 
+                        ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' 
+                        : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
                 }`}>
                   {syncStatus === 'error'
                     ? `${cloudSyncInfo.pendingCount} Pending Cloud Write${cloudSyncInfo.pendingCount === 1 ? '' : 's'}`
-                    : isOnline
-                      ? `Online DB Synced (${lastSyncTime})`
-                      : 'Offline (Saved Locally)'}
+                    : cloudSyncInfo.needsAuth
+                      ? 'Awaiting Google Sign-In'
+                      : isOnline
+                        ? `PostgreSQL Synced (${lastSyncTime})`
+                        : 'Offline (Saved Locally)'}
                 </span>
               </div>
               <p className="text-[10px] text-slate-400 font-medium mt-0.5">
-                {syncStatus === 'error'
-                  ? (cloudSyncInfo.isQuotaExceeded
-                    ? 'Firestore daily write quota exceeded. New saves stay on this PC until quota resets or is upgraded.'
-                    : 'Cloud database rejected a write. Click Retry Cloud Upload when ready.')
-                  : isOnline 
-                    ? 'Changes automatically sync to the online database when connected to internet.'
-                    : 'Working offline: All data is saved safely in local storage and will update the online database automatically when internet returns.'}
+                {cloudSyncInfo.needsAuth
+                  ? 'Local cache active. Sign in with Google above to sync with Cloud Database (PostgreSQL).'
+                  : syncStatus === 'error'
+                    ? 'Cloud database could not complete a write. Click Retry Cloud Upload when ready.'
+                    : isOnline 
+                      ? 'Changes automatically sync to Cloud Database (PostgreSQL) when connected.'
+                      : 'Working offline: All data is saved safely in local storage and will sync automatically when internet returns.'}
               </p>
             </div>
           </div>
@@ -1999,6 +2125,9 @@ export default function App() {
                 onUpdateJobPayment={handleUpdateJobPayment}
                 onDeleteJobPayment={handleDeleteJobPayment}
                 paymentAuditLogs={paymentAuditLogs}
+                archivedReceipts={archivedReceipts}
+                onArchiveReceipt={handleArchiveReceipt}
+                onArchiveBatchReceipts={handleArchiveBatchReceipts}
                 onGoBack={handleGoBack}
               />
             )}
@@ -2173,7 +2302,7 @@ export default function App() {
                       System Architecture
                     </h3>
                     <p className="text-xs text-slate-600 mt-2">
-                      Dual-storage reliability with automatic Firestore synchronization and zero-loss offline caching.
+                      Dual-storage reliability with automatic Cloud PostgreSQL synchronization and zero-loss offline caching.
                     </p>
                   </div>
                   <div 

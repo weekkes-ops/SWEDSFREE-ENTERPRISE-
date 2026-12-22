@@ -5,6 +5,12 @@ import { idbGet, idbSet, idbRemove, saveLocalCollection, safeLocalStorageSet, sa
 import { buildProformaInvoicePdfContent, ProformaPdfItem, getLogoDataUrl } from '../utils/pdfGenerator';
 import { printDocument } from '../utils/printHelper';
 import { showAppNotice } from '../utils/appDialog';
+import {
+  exportProformasZip,
+  exportProformasCombinedPdf,
+  exportProformasCsv,
+  isProformaRecord
+} from '../utils/archiveHelper';
 import { jsPDF } from 'jspdf';
 import { 
   FileSpreadsheet, 
@@ -46,7 +52,12 @@ import {
   X,
   SlidersHorizontal,
   ChevronRight,
-  ExternalLink
+  ExternalLink,
+  Archive,
+  FileArchive,
+  FileText,
+  CheckSquare,
+  Square
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import EmailDispatchModal from './EmailDispatchModal';
@@ -142,6 +153,10 @@ export default function ProformaInvoiceDesk({
   const [copiedNotification, setCopiedNotification] = useState<string | null>(null);
   const [isConvertingJob, setIsConvertingJob] = useState(false);
   const [saveToast, setSaveToast] = useState<string | null>(null);
+  const [selectedProformaIds, setSelectedProformaIds] = useState<string[]>([]);
+  const [isBulkExporting, setIsBulkExporting] = useState(false);
+  const [bulkExportProgress, setBulkExportProgress] = useState(0);
+  const [bulkExportLabel, setBulkExportLabel] = useState('');
 
   // Archive & Database Persistence State
   const [allSavedInvoices, setAllSavedInvoices] = useState<SavedInvoice[]>(() => {
@@ -457,9 +472,7 @@ export default function ProformaInvoiceDesk({
   const canManage = isAdmin || isManager;
 
   // Proforma Invoices subset
-  const proformaRecords = allSavedInvoices.filter(
-    (inv) => inv.template === 'PROFORMA' || inv.docType === 'PROFORMA' || inv.invoiceNo.startsWith('PRO-')
-  );
+  const proformaRecords = allSavedInvoices.filter(isProformaRecord);
 
   // Filtered Proformas for Manage & Archive Mode
   const filteredProformas = proformaRecords.filter((inv) => {
@@ -801,10 +814,11 @@ export default function ProformaInvoiceDesk({
     setProformaNo(getNextProformaNo(allSavedInvoices));
   };
 
-  // PDF Export
+  // PDF Export (auto-archives to Cloud Firestore + local storage)
   const handleDownloadPdf = async () => {
     try {
       setIsDownloadingPdf(true);
+      void persistCurrentProforma(true);
       const doc = new jsPDF({
         orientation: 'portrait',
         unit: 'mm',
@@ -858,8 +872,9 @@ export default function ProformaInvoiceDesk({
     }
   };
 
-  // Print Proforma
+  // Print Proforma (auto-archives)
   const handlePrint = () => {
+    void persistCurrentProforma(true);
     if (viewMode !== 'PREVIEW') {
       setViewMode('PREVIEW');
       setTimeout(() => {
@@ -870,13 +885,17 @@ export default function ProformaInvoiceDesk({
     }
   };
 
-  // Save / Update Record
-  const handleSaveRecord = async () => {
+  // Build & persist current proforma record (prevents duplicate IDs when saving repeatedly)
+  const persistCurrentProforma = async (silent: boolean = false): Promise<SavedInvoice> => {
     const isEditing = Boolean(editingProformaId);
     const existing = isEditing ? allSavedInvoices.find((s) => s.id === editingProformaId) : null;
+    const recordId =
+      editingProformaId ||
+      allSavedInvoices.find((s) => s.invoiceNo === proformaNo)?.id ||
+      `proforma-${Date.now()}`;
 
     const record: SavedInvoice = {
-      id: editingProformaId || `proforma-${Date.now()}`,
+      id: recordId,
       jobId: linkedJobId || existing?.jobId || 'job-proforma',
       invoiceNo: proformaNo,
       docType: 'PROFORMA',
@@ -909,6 +928,10 @@ export default function ProformaInvoiceDesk({
       lastUpdated: new Date().toISOString()
     };
 
+    if (!editingProformaId) {
+      setEditingProformaId(record.id);
+    }
+
     let cloudSaved = false;
     try {
       cloudSaved = await saveDocument('savedInvoices', record);
@@ -927,18 +950,108 @@ export default function ProformaInvoiceDesk({
       onSaveInvoiceRecord(record);
     }
 
-    setSaveToast(
-      cloudSaved
-        ? isEditing
-          ? `Proforma ${proformaNo} updated & synced to Cloud Firestore!`
-          : `Proforma ${proformaNo} saved & synced to Cloud Firestore!`
-        : `Proforma ${proformaNo} saved LOCALLY ONLY — Cloud sync pending/blocked.`
-    );
-    setTimeout(() => setSaveToast(null), 4000);
+    if (!silent) {
+      setSaveToast(
+        cloudSaved
+          ? isEditing
+            ? `Proforma ${proformaNo} updated & archived to Cloud Firestore!`
+            : `Proforma ${proformaNo} saved & archived to Cloud Firestore!`
+          : `Proforma ${proformaNo} archived LOCALLY — Cloud sync pending.`
+      );
+      setTimeout(() => setSaveToast(null), 4000);
+    }
+    return record;
   };
 
-  // WhatsApp Share
+  // Save / Update Record
+  const handleSaveRecord = async () => {
+    await persistCurrentProforma(false);
+  };
+
+  // Bulk export helpers for Proforma Archive
+  const getTargetBulkProformas = (): SavedInvoice[] => {
+    if (selectedProformaIds.length > 0) {
+      return filteredProformas.filter((p) => selectedProformaIds.includes(p.id));
+    }
+    return filteredProformas.length > 0 ? filteredProformas : proformaRecords;
+  };
+
+  const handleToggleSelectProforma = (id: string) => {
+    setSelectedProformaIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleToggleSelectAllProformas = () => {
+    const visibleIds = filteredProformas.map((p) => p.id);
+    const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedProformaIds.includes(id));
+    if (allSelected) {
+      setSelectedProformaIds((prev) => prev.filter((id) => !visibleIds.includes(id)));
+    } else {
+      setSelectedProformaIds(Array.from(new Set([...selectedProformaIds, ...visibleIds])));
+    }
+  };
+
+  const handleBulkExportProformasZip = async () => {
+    const targets = getTargetBulkProformas();
+    if (targets.length === 0) {
+      showAppNotice('No archived proforma invoices available to download.', 'info', 'Archive Empty');
+      return;
+    }
+    try {
+      setIsBulkExporting(true);
+      setBulkExportProgress(0);
+      setBulkExportLabel(`Packaging ${targets.length} Proforma PDF${targets.length === 1 ? '' : 's'} into ZIP...`);
+      await exportProformasZip(targets, logoUrl, currentUser, (pct) => setBulkExportProgress(pct));
+      setSaveToast(`Downloaded ZIP archive with ${targets.length} proforma invoice${targets.length === 1 ? '' : 's'}!`);
+      setTimeout(() => setSaveToast(null), 4000);
+    } catch (err) {
+      console.error('Bulk proforma ZIP error:', err);
+      showAppNotice('Failed to create the bulk proforma ZIP archive. Please try again.', 'error', 'Export Failed');
+    } finally {
+      setIsBulkExporting(false);
+      setBulkExportProgress(0);
+      setBulkExportLabel('');
+    }
+  };
+
+  const handleBulkExportProformasCombinedPdf = async () => {
+    const targets = getTargetBulkProformas();
+    if (targets.length === 0) {
+      showAppNotice('No archived proforma invoices available to download.', 'info', 'Archive Empty');
+      return;
+    }
+    try {
+      setIsBulkExporting(true);
+      setBulkExportProgress(0);
+      setBulkExportLabel(`Merging ${targets.length} Proforma${targets.length === 1 ? '' : 's'} into combined PDF...`);
+      await exportProformasCombinedPdf(targets, logoUrl, currentUser, (pct) => setBulkExportProgress(pct));
+      setSaveToast(`Downloaded combined PDF with ${targets.length} proforma invoice${targets.length === 1 ? '' : 's'}!`);
+      setTimeout(() => setSaveToast(null), 4000);
+    } catch (err) {
+      console.error('Bulk proforma combined PDF error:', err);
+      showAppNotice('Failed to build combined proforma PDF. Please try again.', 'error', 'Export Failed');
+    } finally {
+      setIsBulkExporting(false);
+      setBulkExportProgress(0);
+      setBulkExportLabel('');
+    }
+  };
+
+  const handleBulkExportProformasCsv = () => {
+    const targets = getTargetBulkProformas();
+    if (targets.length === 0) {
+      showAppNotice('No archived proforma invoices available to export.', 'info', 'Archive Empty');
+      return;
+    }
+    exportProformasCsv(targets);
+    setSaveToast(`Exported CSV index for ${targets.length} proforma invoice${targets.length === 1 ? '' : 's'}!`);
+    setTimeout(() => setSaveToast(null), 3500);
+  };
+
+  // WhatsApp Share (auto-archives)
   const handleShareWhatsApp = async () => {
+    void persistCurrentProforma(true);
     const text = 
 `*SWEDS WOOD — PROFORMA INVOICE QUOTATION*
 📋 *Ref No:* ${proformaNo}
@@ -999,6 +1112,7 @@ _For questions or deposit confirmation, please contact Sweds Wood Workshop (+232
   });
 
   const handleOpenActiveEmailModal = () => {
+    void persistCurrentProforma(true);
     setEmailModalData({
       isOpen: true,
       docNumber: proformaNo,
@@ -1040,12 +1154,13 @@ _For questions or deposit confirmation, please contact Sweds Wood Workshop (+232
     });
   };
 
-  // 1-Click Convert to Live Job
+  // 1-Click Convert to Live Job (auto-archives proforma first)
   const handleConvertToLiveJob = () => {
     if (!onCreateJob) {
       showAppNotice('Job creation handler is not available.', 'error', 'Action Unavailable');
       return;
     }
+    void persistCurrentProforma(true);
 
     // Determine or create customer ID
     const custId = clientType === 'EXISTING' ? selectedCustomerId : `cust-prospect-${Date.now()}`;
@@ -2221,16 +2336,62 @@ _For questions or deposit confirmation, please contact Sweds Wood Workshop (+232
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={handleBulkExportProformasZip}
+                disabled={isBulkExporting || proformaRecords.length === 0}
+                className="px-3.5 py-2.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-white rounded-xl text-xs font-black flex items-center gap-2 shadow-lg transition cursor-pointer"
+                title="Download all (or selected) archived proformas as a ZIP of individual PDFs"
+              >
+                <FileArchive className="w-4 h-4" />
+                <span>Bulk ZIP ({selectedProformaIds.length > 0 ? selectedProformaIds.length : proformaRecords.length})</span>
+              </button>
+              <button
+                onClick={handleBulkExportProformasCombinedPdf}
+                disabled={isBulkExporting || proformaRecords.length === 0}
+                className="px-3.5 py-2.5 bg-blue-500 hover:bg-blue-400 disabled:opacity-50 text-white rounded-xl text-xs font-black flex items-center gap-2 shadow-lg transition cursor-pointer"
+                title="Merge all (or selected) proformas into one multi-page PDF"
+              >
+                <FileText className="w-4 h-4" />
+                <span>Combined PDF</span>
+              </button>
+              <button
+                onClick={handleBulkExportProformasCsv}
+                disabled={proformaRecords.length === 0}
+                className="px-3 py-2.5 bg-white/10 hover:bg-white/20 disabled:opacity-50 text-white border border-white/20 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                title="Download CSV register of all archived proformas"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>CSV</span>
+              </button>
               <button
                 onClick={handleStartNewProforma}
                 className="px-4 py-2.5 bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-xl text-xs font-black flex items-center gap-2 shadow-lg transition cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
-                <span>+ Create New Proforma</span>
+                <span>Create New</span>
               </button>
             </div>
           </div>
+
+          {/* Bulk Export Progress Bar */}
+          {isBulkExporting && (
+            <div className="bg-emerald-950 text-white px-5 py-3.5 rounded-2xl border border-emerald-500/40 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+                <span className="text-xs font-bold">{bulkExportLabel || 'Preparing bulk export...'}</span>
+              </div>
+              <div className="flex items-center gap-3 w-full sm:w-56">
+                <div className="flex-1 h-2 bg-emerald-900 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-amber-400 transition-all duration-200"
+                    style={{ width: `${bulkExportProgress}%` }}
+                  />
+                </div>
+                <span className="text-xs font-mono font-black text-amber-300">{bulkExportProgress}%</span>
+              </div>
+            </div>
+          )}
 
           {/* Quick Metrics */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -2319,6 +2480,41 @@ _For questions or deposit confirmation, please contact Sweds Wood Workshop (+232
               </div>
             </div>
 
+            {/* Bulk Selection Toolbar */}
+            {filteredProformas.length > 0 && (
+              <div className="px-4 sm:px-5 py-2.5 bg-slate-50 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2">
+                <button
+                  onClick={handleToggleSelectAllProformas}
+                  className="flex items-center gap-2 text-xs font-bold text-slate-700 hover:text-wood-950 cursor-pointer"
+                >
+                  {filteredProformas.length > 0 && filteredProformas.every((p) => selectedProformaIds.includes(p.id)) ? (
+                    <CheckSquare className="w-4 h-4 text-emerald-600" />
+                  ) : (
+                    <Square className="w-4 h-4 text-gray-400" />
+                  )}
+                  <span>
+                    {filteredProformas.every((p) => selectedProformaIds.includes(p.id))
+                      ? 'Deselect All Shown'
+                      : `Select All Shown (${filteredProformas.length})`}
+                  </span>
+                </button>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-medium text-emerald-700 flex items-center gap-1">
+                    <Archive className="w-3.5 h-3.5" />
+                    <span>Auto-archived in Cloud & Local Storage</span>
+                  </span>
+                  {selectedProformaIds.length > 0 && (
+                    <button
+                      onClick={() => setSelectedProformaIds([])}
+                      className="text-[11px] font-bold text-red-600 hover:underline cursor-pointer"
+                    >
+                      Clear ({selectedProformaIds.length})
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* List / Cards */}
             {filteredProformas.length === 0 ? (
               <div className="p-12 text-center space-y-3">
@@ -2341,23 +2537,38 @@ _For questions or deposit confirmation, please contact Sweds Wood Workshop (+232
               </div>
             ) : (
               <div className="divide-y divide-gray-100">
-                {filteredProformas.map((inv) => (
+                {filteredProformas.map((inv) => {
+                  const isSelected = selectedProformaIds.includes(inv.id);
+                  return (
                   <div
                     key={inv.id}
                     className={`p-4 sm:p-5 hover:bg-amber-50/40 transition flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
-                      editingProformaId === inv.id ? 'bg-amber-50/70 border-l-4 border-amber-500' : ''
+                      isSelected ? 'bg-emerald-50/60 border-l-4 border-emerald-500' : editingProformaId === inv.id ? 'bg-amber-50/70 border-l-4 border-amber-500' : ''
                     }`}
                   >
-                    {/* Left: Metadata & Client */}
-                    <div className="space-y-1.5 flex-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono font-black text-sm text-wood-950 bg-wood-50 px-2.5 py-0.5 rounded-md border border-wood-200">
-                          {inv.invoiceNo}
-                        </span>
-                        <span className="text-[11px] text-gray-500 font-mono flex items-center gap-1">
-                          <Calendar className="w-3 h-3 text-gray-400" />
-                          <span>{inv.date}</span>
-                        </span>
+                    {/* Left: Checkbox + Metadata & Client */}
+                    <div className="flex items-start gap-3 flex-1 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSelectProforma(inv.id)}
+                        className="mt-0.5 text-gray-400 hover:text-emerald-600 cursor-pointer shrink-0"
+                        title={isSelected ? 'Deselect proforma' : 'Select proforma for bulk download'}
+                      >
+                        {isSelected ? (
+                          <CheckSquare className="w-5 h-5 text-emerald-600" />
+                        ) : (
+                          <Square className="w-5 h-5" />
+                        )}
+                      </button>
+                      <div className="space-y-1.5 flex-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-black text-sm text-wood-950 bg-wood-50 px-2.5 py-0.5 rounded-md border border-wood-200">
+                            {inv.invoiceNo}
+                          </span>
+                          <span className="text-[11px] text-gray-500 font-mono flex items-center gap-1">
+                            <Calendar className="w-3 h-3 text-gray-400" />
+                            <span>{inv.date}</span>
+                          </span>
                         {inv.validUntil && (
                           <span className="text-[10px] text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full font-bold">
                             Valid until {inv.validUntil}
@@ -2425,6 +2636,7 @@ _For questions or deposit confirmation, please contact Sweds Wood Workshop (+232
                           </span>
                         )}
                       </div>
+                      </div>
                     </div>
 
                     {/* Middle: Financials */}
@@ -2460,6 +2672,18 @@ _For questions or deposit confirmation, please contact Sweds Wood Workshop (+232
                       >
                         <Eye className="w-3.5 h-3.5" />
                         <span>Preview</span>
+                      </button>
+
+                      {/* Print Button */}
+                      <button
+                        onClick={() => {
+                          handlePreviewSavedProforma(inv);
+                          setTimeout(() => printDocument('proforma'), 180);
+                        }}
+                        className="p-2 bg-slate-100 hover:bg-slate-800 hover:text-white text-slate-700 rounded-xl transition cursor-pointer"
+                        title="Print this Proforma"
+                      >
+                        <Printer className="w-4 h-4" />
                       </button>
 
                       {/* Download PDF Button */}
@@ -2504,7 +2728,8 @@ _For questions or deposit confirmation, please contact Sweds Wood Workshop (+232
                       )}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

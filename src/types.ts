@@ -265,6 +265,50 @@ export interface SavedInvoice {
   lastUpdated: string;
 }
 
+export interface ArchivedReceipt {
+  id: string; // Deterministic key: `${jobId}::${paymentId}` or custom unique id
+  receiptNo: string; // e.g. REC-PAY-123456
+  jobId: string;
+  paymentId: string;
+  customerId?: string;
+  customerName: string;
+  customerCompany?: string;
+  customerPhone?: string;
+  customerEmail?: string;
+  customerAddress?: string;
+  projectTitle: string;
+  amount: number;
+  date: string;
+  method: string;
+  note?: string;
+  totalContract: number;
+  totalPaidToDate: number;
+  balanceRemaining: number;
+  companyName?: string;
+  companySub?: string;
+  acknowledgeText?: string;
+  receivedBy?: string;
+  logoUrl?: string;
+  isFullClearance?: boolean;
+  status?: 'Cleared' | 'Voided';
+  source: 'PAYMENT' | 'FULL_CLEARANCE' | 'CUSTOM_RECEIPT' | 'ARCHIVE_SYNC';
+  jobSnapshot?: {
+    id: string;
+    customerId: string;
+    customerName: string;
+    title: string;
+    description: string;
+    quoteAmount: number;
+    startDate: string;
+    dueDate: string;
+    status: JobStatus;
+    payments: JobPayment[];
+  };
+  paymentSnapshot?: JobPayment;
+  archivedAt: string;
+  lastUpdated: string;
+}
+
 export interface PaymentAuditLogEntry {
   id: string;
   jobId: string;

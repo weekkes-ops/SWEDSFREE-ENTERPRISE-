@@ -178,6 +178,25 @@
       },
       "required": ["id", "invoiceNo", "customerName"]
     },
+    "archivedReceipts": {
+      "title": "Archived Receipt",
+      "description": "Permanently archived payment clearance receipts and snapshots for viewing and bulk export",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "receiptNo": { "type": "string" },
+        "jobId": { "type": "string" },
+        "paymentId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "projectTitle": { "type": "string" },
+        "amount": { "type": "number" },
+        "date": { "type": "string" },
+        "method": { "type": "string" },
+        "status": { "type": "string" },
+        "archivedAt": { "type": "string" }
+      },
+      "required": ["id", "receiptNo", "customerName", "amount", "date"]
+    },
     "paymentAuditLogs": {
       "title": "Payment Audit Log",
       "description": "Auditable log entries for all payment creation, modification, and deletion events",
@@ -326,6 +345,7 @@
     "/registrationRequests/{id}": { "schema": "registrationRequests", "description": "Staff account requests" },
     "/warningLetters/{id}": { "schema": "warningLetters", "description": "HR discipline records" },
     "/savedInvoices/{id}": { "schema": "savedInvoices", "description": "Official invoices and receipts" },
+    "/archivedReceipts/{id}": { "schema": "archivedReceipts", "description": "Permanently archived payment clearance receipts and snapshots" },
     "/paymentAuditLogs/{id}": { "schema": "paymentAuditLogs", "description": "Payment modification audit trails" },
     "/officialDocuments/{id}": { "schema": "officialDocuments", "description": "Official documents, contracts, permits, tax clearances, and blueprints vault" },
     "/fuelRequests/{id}": { "schema": "fuelRequests", "description": "Diesel and Petrol fuel requisitions and dispensing vouchers" },

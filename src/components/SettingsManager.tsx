@@ -28,7 +28,8 @@ import { Employee } from '../types';
 import { downloadUserManualPdf } from '../utils/userManualPdf';
 import { printDocument } from '../utils/printHelper';
 import PasswordManager from './PasswordManager';
-import { FIRESTORE_QUOTA_UPGRADE_URL, getFirestoreSyncStatus } from '../lib/firestoreService';
+import { getFirestoreSyncStatus } from '../lib/firestoreService';
+import { signInWithGoogle, logOut } from '../lib/firebase';
 
 interface SettingsManagerProps {
   currentUser: Employee | null;
@@ -318,7 +319,7 @@ export default function SettingsManager({
                     <span>Bring Back Cloud Data</span>
                   </div>
                   <p className="text-xs text-emerald-800 leading-relaxed">
-                    Fetch and restore all records till today's date from Cloud Firestore into local view and database state.
+                    Fetch and restore all records till today's date from Cloud Database (PostgreSQL) into local view and database state.
                   </p>
                 </div>
 
@@ -361,7 +362,7 @@ export default function SettingsManager({
                   <span>Dual Local & Cloud Storage</span>
                 </div>
                 <p className="text-slate-500 leading-relaxed">
-                  Every transaction, job, customer, and invoice is immediately persisted to local storage cache AND synced in real-time with Google Cloud Firestore database.
+                  Every transaction, job, customer, and invoice is immediately persisted to local storage cache AND synced with your Cloud Database (PostgreSQL).
                 </p>
               </div>
 
@@ -412,11 +413,7 @@ export default function SettingsManager({
 
                 {isSyncError && (
                   <div className="p-3 rounded-2xl bg-red-50 border border-red-200 text-[11px] text-red-900 space-y-2">
-                    <p className="font-bold">
-                      {cloudInfo.isQuotaExceeded
-                        ? 'Firestore Daily Write Quota Exceeded'
-                        : 'Cloud Save Error Detected'}
-                    </p>
+                    <p className="font-bold">Cloud Save Error Detected</p>
                     <p className="text-red-700 leading-relaxed">
                       {cloudInfo.message || 'Pending changes are saved locally on this computer and cannot sync to other computers until resolved.'}
                     </p>
@@ -425,33 +422,56 @@ export default function SettingsManager({
                         Pending local changes waiting to upload: {cloudInfo.pendingCount}
                       </p>
                     )}
-                    {cloudInfo.isQuotaExceeded && (
-                      <a
-                        href={FIRESTORE_QUOTA_UPGRADE_URL}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg font-bold text-[10px] transition"
-                      >
-                        <ExternalLink className="w-3 h-3" />
-                        <span>Open Firebase Database Quota</span>
-                      </a>
-                    )}
+                  </div>
+                )}
+
+                {cloudInfo.needsAuth && !isSyncError && (
+                  <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 space-y-2">
+                    <p className="font-bold">Google Sign-In Required for Cloud Sync</p>
+                    <p className="text-amber-800 leading-relaxed">
+                      Sign in with your Google account to sync all workshop records with Cloud Database (PostgreSQL).
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void signInWithGoogle()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-lg font-black text-[10px] transition cursor-pointer"
+                    >
+                      <span>Sign in with Google</span>
+                    </button>
                   </div>
                 )}
 
                 <div className="space-y-3 text-xs">
                   <div className="flex justify-between items-center py-1.5 border-b border-slate-100">
-                    <span className="text-slate-500 font-medium">Firestore DB Connection:</span>
+                    <span className="text-slate-500 font-medium">Database Connection:</span>
                     <span className={`font-bold ${
-                      isSyncError ? 'text-red-700' : isOnline ? 'text-emerald-700' : 'text-amber-700'
+                      isSyncError ? 'text-red-700' : cloudInfo.needsAuth ? 'text-amber-700' : isOnline ? 'text-emerald-700' : 'text-amber-700'
                     }`}>
                       {isSyncError
-                        ? (cloudInfo.isQuotaExceeded ? 'Write Quota Exceeded' : 'Cloud Write Error')
-                        : isOnline
-                          ? 'Connected (Cloud Firestore)'
-                          : 'Offline Local Cache'}
+                        ? 'Cloud Write Error'
+                        : cloudInfo.needsAuth
+                          ? 'Awaiting Google Sign-In'
+                          : isOnline
+                            ? 'Connected (PostgreSQL)'
+                            : 'Offline Local Cache'}
                     </span>
                   </div>
+
+                  {cloudInfo.signedInEmail && (
+                    <div className="flex justify-between items-center py-1.5 border-b border-slate-100">
+                      <span className="text-slate-500 font-medium">Cloud Account:</span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-bold text-slate-800 truncate max-w-[140px]">{cloudInfo.signedInEmail}</span>
+                        <button
+                          type="button"
+                          onClick={() => void logOut()}
+                          className="text-[10px] font-bold text-slate-500 hover:text-red-600 underline cursor-pointer"
+                        >
+                          Sign out
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="flex justify-between items-center py-1.5 border-b border-slate-100">
                     <span className="text-slate-500 font-medium">Last Cloud Sync:</span>
@@ -465,7 +485,7 @@ export default function SettingsManager({
                     </span>
                   </div>
 
-                  {isOnline && (
+                  {isOnline && !cloudInfo.needsAuth && (
                     <button
                       onClick={onPerformSync}
                       disabled={syncStatus === 'syncing'}
@@ -478,7 +498,7 @@ export default function SettingsManager({
                       <RefreshCw className={`w-3.5 h-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
                       <span>
                         {syncStatus === 'syncing'
-                          ? 'Syncing with Firestore...'
+                          ? 'Syncing with PostgreSQL...'
                           : isSyncError
                             ? `Retry Uploading Pending Changes (${cloudInfo.pendingCount})`
                             : 'Sync Cloud Database Now'}
@@ -586,7 +606,7 @@ export default function SettingsManager({
             <p><strong>Role &amp; Status:</strong> {currentUser?.role || 'N/A'} ({currentUser?.status || 'Inactive'})</p>
           </div>
           <div className="space-y-1">
-            <p><strong>Database Connectivity:</strong> {isOnline ? 'Online (Cloud Firestore)' : 'Offline (Local Cache)'}</p>
+            <p><strong>Database Connectivity:</strong> {isOnline ? 'Online (PostgreSQL)' : 'Offline (Local Cache)'}</p>
             <p><strong>Sync State / Last Sync:</strong> {syncStatus.toUpperCase()} &bull; {lastSyncTime || 'N/A'}</p>
           </div>
         </div>
