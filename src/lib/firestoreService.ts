@@ -343,6 +343,10 @@ function removeServerCacheIds(collectionName: string, ids: string[]) {
 }
 
 async function parseErrorResponse(res: Response, fallback: string): Promise<string> {
+  if (res.status === 404) {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this URL';
+    return `Cloud database backend not found on ${host} (HTTP 404). Static hosts like Vercel do not run server.ts or connect to Cloud SQL—open or publish the app from AI Studio for live PostgreSQL sync. Your changes are saved safely on this computer.`;
+  }
   try {
     const body = await res.json();
     if (body && typeof body.error === 'string' && body.error.trim()) {
@@ -467,7 +471,11 @@ export async function testConnection(): Promise<boolean> {
   }
   try {
     const res = await fetch('/api/health', { method: 'GET' });
-    if (!res.ok) return false;
+    if (!res.ok) {
+      const msg = await parseErrorResponse(res, 'Database health check failed');
+      recordCloudFailure(new Error(msg), 'health');
+      return false;
+    }
     if (!isSignedIn()) {
       recordNeedsAuth();
       return false;
