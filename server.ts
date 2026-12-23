@@ -27,6 +27,21 @@ async function startServer() {
 
   app.use(express.json({ limit: '50mb' }));
 
+  const syncedUserPromises = new Map<string, Promise<void>>();
+  const ensureUserSynced = (uid: string, email: string): Promise<void> => {
+    const key = `${uid}::${email}`;
+    const existing = syncedUserPromises.get(key);
+    if (existing) return existing;
+    const p = getOrCreateUser(uid, email)
+      .then(() => undefined)
+      .catch((err) => {
+        syncedUserPromises.delete(key);
+        throw err;
+      });
+    syncedUserPromises.set(key, p);
+    return p;
+  };
+
   // Lightweight health endpoint (no eager DB query on startup)
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, engine: 'postgresql' });
@@ -54,7 +69,7 @@ async function startServer() {
       return;
     }
     try {
-      await getOrCreateUser(req.user!.uid, req.user!.email ?? '');
+      await ensureUserSynced(req.user!.uid, req.user!.email ?? '');
       const items = await listCollection(name);
       res.json({ items });
     } catch (error: unknown) {
@@ -77,7 +92,7 @@ async function startServer() {
       return;
     }
     try {
-      await getOrCreateUser(req.user!.uid, req.user!.email ?? '');
+      await ensureUserSynced(req.user!.uid, req.user!.email ?? '');
       const count = await upsertBatch(name, items);
       res.json({ ok: true, count });
     } catch (error: unknown) {
@@ -95,7 +110,7 @@ async function startServer() {
       return;
     }
     try {
-      await getOrCreateUser(req.user!.uid, req.user!.email ?? '');
+      await ensureUserSynced(req.user!.uid, req.user!.email ?? '');
       await clearCollection(name);
       res.json({ ok: true });
     } catch (error: unknown) {
@@ -118,7 +133,7 @@ async function startServer() {
       return;
     }
     try {
-      await getOrCreateUser(req.user!.uid, req.user!.email ?? '');
+      await ensureUserSynced(req.user!.uid, req.user!.email ?? '');
       await deleteBatchByIds(name, ids);
       res.json({ ok: true });
     } catch (error: unknown) {
@@ -142,7 +157,7 @@ async function startServer() {
       return;
     }
     try {
-      await getOrCreateUser(req.user!.uid, req.user!.email ?? '');
+      await ensureUserSynced(req.user!.uid, req.user!.email ?? '');
       const saved = await upsertDocument(name, id, { ...item, id });
       res.json({ ok: true, item: saved });
     } catch (error: unknown) {
@@ -167,7 +182,7 @@ async function startServer() {
       return;
     }
     try {
-      await getOrCreateUser(req.user!.uid, req.user!.email ?? '');
+      await ensureUserSynced(req.user!.uid, req.user!.email ?? '');
       const saved = await patchDocumentById(name, id, partial, fallback);
       res.json({ ok: true, item: saved });
     } catch (error: unknown) {
@@ -186,7 +201,7 @@ async function startServer() {
       return;
     }
     try {
-      await getOrCreateUser(req.user!.uid, req.user!.email ?? '');
+      await ensureUserSynced(req.user!.uid, req.user!.email ?? '');
       await deleteDocumentById(name, id);
       res.json({ ok: true });
     } catch (error: unknown) {

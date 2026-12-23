@@ -347,6 +347,9 @@ async function parseErrorResponse(res: Response, fallback: string): Promise<stri
     const host = typeof window !== 'undefined' ? window.location.hostname : 'this URL';
     return `Cloud database backend not found on ${host} (HTTP 404). Static hosts like Vercel do not run server.ts or connect to Cloud SQL—open or publish the app from AI Studio for live PostgreSQL sync. Your changes are saved safely on this computer.`;
   }
+  if (res.status === 502 || res.status === 503 || res.status === 504) {
+    return `Cloud database server is temporarily unavailable or restarting (HTTP ${res.status}). Your records remain safely loaded from local storage—please retry in a moment.`;
+  }
   try {
     const body = await res.json();
     if (body && typeof body.error === 'string' && body.error.trim()) {
@@ -371,6 +374,10 @@ async function refreshCollectionFromServer(collectionName: string): Promise<void
         return;
       }
       const msg = await parseErrorResponse(res, `Failed to load ${collectionName}`);
+      if (res.status === 502 || res.status === 503 || res.status === 504) {
+        recordCloudFailure(new Error(msg), collectionName);
+        return;
+      }
       const err = new Error(msg);
       subs.forEach((sub) => sub.onError?.(err));
       return;
@@ -389,13 +396,29 @@ async function refreshCollectionFromServer(collectionName: string): Promise<void
       recordNeedsAuth();
       return;
     }
+    recordCloudFailure(err, collectionName);
     subs.forEach((sub) => sub.onError?.(err instanceof Error ? err : new Error(String(err))));
   }
 }
 
+let inFlightRefreshAll: Promise<void> | null = null;
+
 export async function refreshAllActiveCollections(): Promise<void> {
+  if (inFlightRefreshAll) return inFlightRefreshAll;
   const names = Array.from(collectionSubscribers.keys());
-  await Promise.all(names.map((name) => refreshCollectionFromServer(name)));
+  if (names.length === 0) return;
+
+  inFlightRefreshAll = (async () => {
+    const BATCH_SIZE = 3;
+    for (let i = 0; i < names.length; i += BATCH_SIZE) {
+      const batch = names.slice(i, i + BATCH_SIZE);
+      await Promise.all(batch.map((name) => refreshCollectionFromServer(name)));
+    }
+  })().finally(() => {
+    inFlightRefreshAll = null;
+  });
+
+  return inFlightRefreshAll;
 }
 
 let lastFocusRefreshAt = 0;
